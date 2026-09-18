@@ -22,6 +22,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,  # ENV vars are case-insensitive
         extra="ignore",  # ignore unknown env vars (don't fail)
+        populate_by_name=True,
     )
 
     # --- Core App Settings ---
@@ -101,9 +102,26 @@ class Settings(BaseSettings):
     # --- Computed Properties ---
     @property
     def database_url(self) -> str:
-        """Async database URL.  Prefers DATABASE_URL env; falls back to SQLite."""
-        if self.database_url_override:
-            return self.database_url_override
+        """Async database URL.  Prefers DATABASE_URL env; falls back to SQLite.
+
+        A postgres:// or postgresql:// override (as given by Neon and most
+        Postgres hosts) is upgraded to the asyncpg driver with ssl=require
+        (Neon enforces TLS).  Idempotent: any existing query string on the
+        override is replaced, not appended to.
+
+        NOTE: asyncpg statement-cache disables are NOT set here.  They must
+        be typed INTs (asyncpg rejects the string form of its native
+        statement_cache_size with TypeError at connect), so they live in
+        connect_args at the engine build sites: database.py and
+        migrations/env.py.
+        """
+        override = self.database_url_override
+        if override:
+            scheme, _, remainder = override.partition("://")
+            if scheme.lower() in ("postgres", "postgresql"):
+                host_part = remainder.split("?", 1)[0]
+                return f"postgresql+asyncpg://{host_part}?ssl=require"
+            return override
         # Local SQLite fallback
         if self.database_path == Path(":memory:"):
             return "sqlite+aiosqlite:///:memory:"
