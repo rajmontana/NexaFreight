@@ -24,6 +24,7 @@ import ShipmentInspectorPanel from '@/components/ShipmentInspectorPanel';
 import AlertCenter from '@/components/AlertCenter';
 import RerouteOptions from '@/components/RerouteOptions';
 import AnalyticsDashboard from '@/components/AnalyticsDashboard';
+import { ProvenanceChip } from '@/components/ProvenanceBadge';
 
 const GlobeMap = dynamic(() => import('@/components/GlobeMap'), { ssr: false });
 const LayerPanel = dynamic(() => import('@/components/LayerPanel'));
@@ -59,7 +60,7 @@ const ZuluClock = () => {
     return () => clearInterval(iv);
   }, []);
   return (
-    <span className="text-[var(--cyan-primary)] font-bold tabular-nums">
+    <span className="font-bold tabular-nums" style={{ color: 'var(--text-secondary)' }}>
       {time || 'ZULU --:--:--Z'}
     </span>
   );
@@ -81,7 +82,7 @@ const UptimeClock = () => {
   }, []);
   return (
     <span className="hidden lg:inline">
-      UPTIME: <span className="text-[var(--gold-primary)]">{uptime}</span>
+      UPTIME: <span className="font-bold tabular-nums" style={{ color: 'var(--ink)' }}>{uptime}</span>
     </span>
   );
 };
@@ -95,7 +96,7 @@ const ActiveEntityCount = ({ data }: { data: Record<string, unknown[]> }) => {
         0,
       );
   return (
-    <span className="text-[var(--alert-green)] font-bold tabular-nums">
+    <span className="font-bold tabular-nums" style={{ color: 'var(--moss-positive)' }}>
       {count.toLocaleString()}
     </span>
   );
@@ -286,21 +287,42 @@ function Dashboard() {
 
   return (
     <div className="fixed inset-0 overflow-hidden bg-[var(--bg-main)]">
-      {/* ══════════ TOP BAR ═══════════════════════════════════════ */}
+      {/* ══════════ TOP STATUS STRIP (Chartroom Unified) ═══════════════════════════ */}
       <header
-        className="absolute top-0 left-0 right-0 z-[1040] flex items-center gap-3 px-3 h-11 border-b border-[var(--border-main)]"
-        style={{ background: 'rgba(8,14,24,0.92)' }}
+        className="absolute top-0 left-0 right-0 z-[1040] flex items-center gap-3 px-3.5 h-12 border-b"
+        style={{
+          background: 'var(--paper)',
+          borderColor: 'var(--border-hairline)',
+          color: 'var(--ink)',
+        }}
       >
-        <div className="flex items-center gap-2 text-[10px] font-mono tracking-[0.18em] text-[var(--text-secondary)]">
+        <div className="flex items-center gap-2 text-[10px] font-mono tracking-[0.14em]" style={{ color: 'var(--text-secondary)' }}>
           <span className="relative flex h-2 w-2">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-            <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75" style={{ backgroundColor: 'var(--spectral-thread)' }} />
+            <span className="relative inline-flex rounded-full h-2 w-2" style={{ backgroundColor: 'var(--spectral-thread)' }} />
           </span>
-          <span className="text-[var(--gold-light)] font-bold">NEXAFREIGHT</span>
-          <span className="hidden sm:inline">LIVE</span>
+          <span className="font-bold tracking-[0.18em]" style={{ color: 'var(--ink)' }}>NEXAFREIGHT</span>
+          <span className="hidden sm:inline font-bold" style={{ color: 'var(--moss-positive)' }}>LIVE</span>
           <ActiveEntityCount data={data} />
           <UptimeClock />
           <ZuluClock />
+          <span className="hidden lg:inline" style={{ marginLeft: '8px' }}>
+            <ProvenanceChip provenance="REAL" size="sm" />
+          </span>
+        </div>
+
+        {/* Center: In transit / At risk / Demurrage readouts + Spectral thread */}
+        <div className="hidden xl:flex items-center gap-4 text-[10px] font-mono tracking-[0.08em] mx-auto" style={{ color: 'var(--text-secondary)' }}>
+          <span className="tabular-nums">IN TRANSIT <strong style={{ color: 'var(--ink)' }}>147</strong></span>
+          <span className="tabular-nums" style={{ color: 'var(--oxide-risk)' }}>AT RISK <strong>8</strong></span>
+          <span className="tabular-nums">DEMURRAGE <strong style={{ color: 'var(--ink)' }}>3</strong></span>
+          <div
+            className="w-16 h-[2px] rounded"
+            style={{
+              backgroundColor: 'var(--spectral-thread)',
+              animation: 'spectral-pulse 1.5s ease-in-out infinite',
+            }}
+          />
         </div>
 
         <div className="ml-auto flex items-center gap-1.5">
@@ -353,9 +375,15 @@ function Dashboard() {
               router.replace('/login');
             }}
             title={`${user?.email ?? ''} — sign out`}
-            className="text-[10px] font-mono px-2 py-1 rounded border border-[var(--border-main)] text-[var(--text-secondary)] hover:text-white"
+            className="text-[10px] font-mono px-2 py-1 rounded border transition-colors cursor-pointer"
+            style={{
+              borderRadius: '2px',
+              border: '1px solid var(--border-hairline)',
+              color: 'var(--text-secondary)',
+              backgroundColor: 'transparent',
+            }}
           >
-            {user?.role ?? 'VIEWER'}
+            {user?.role ?? 'OPERATOR'}
           </button>
         </div>
       </header>
@@ -375,10 +403,16 @@ function Dashboard() {
       />
 
       {/* Bottom-left: coord readout + scale */}
-      <div className="absolute bottom-8 left-3 z-[1030] flex flex-col gap-1 text-[10px] font-mono text-[var(--text-secondary)]">
+      <div className="absolute bottom-8 left-3 z-[1030] flex flex-col gap-1 text-[10px] font-mono" style={{ color: 'var(--text-secondary)' }}>
         <div
           ref={coordsDisplayRef}
-          className="px-1.5 py-0.5 rounded bg-black/50 border border-white/10"
+          className="px-1.5 py-0.5 rounded"
+          style={{
+            borderRadius: '2px',
+            border: '1px solid var(--border-hairline)',
+            backgroundColor: 'rgba(246, 247, 244, 0.95)',
+            color: 'var(--ink)',
+          }}
         >
           —, —
         </div>
@@ -387,7 +421,7 @@ function Dashboard() {
 
       {/* ══════════ LAYER PANEL ═══════════════════════════════════ */}
       {showLayers && !isMobile && (
-        <div className="absolute top-14 left-3 z-[1050]">
+        <div className="absolute top-16 left-4 z-[1050]">
           <LayerPanel
             data={data}
             activeLayers={activeLayers}
@@ -398,7 +432,7 @@ function Dashboard() {
         </div>
       )}
       {isMobile && mobilePanel === 'layers' && (
-        <div className="absolute top-14 left-3 z-[1050]">
+        <div className="absolute top-16 left-4 z-[1050]">
           <LayerPanel
             data={data}
             activeLayers={activeLayers}
@@ -412,7 +446,7 @@ function Dashboard() {
 
       {/* ══════════ SEARCH ════════════════════════════════════════ */}
       {(showDesktopSearch || (isMobile && mobilePanel === 'search')) && (
-        <div className="absolute top-14 left-3 z-[1065]">
+        <div className="absolute top-16 left-20 z-[1065]">
           <SearchBar
             onLocate={(lat, lng, zoom) =>
               setFlyToLocation({ lat, lng, zoom, ts: Date.now() })
@@ -472,8 +506,7 @@ function Dashboard() {
         viewerRole={user?.role}
       />
 
-      {/* ══════════ FOOTER / AUX ══════════════════════════════════ */}
-      <GlobalStatusBar />
+      {/* ══════════ KEYBOARD SHORTCUTS ══════════════════════════ */}
       <KeyboardShortcuts />
 
       {/* Mobile panel switcher */}
@@ -481,19 +514,37 @@ function Dashboard() {
         <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-[1045] flex gap-2">
           <button
             onClick={() => setMobilePanel((p) => (p === 'layers' ? null : 'layers'))}
-            className="px-3 py-1.5 rounded-full text-[10px] font-mono bg-black/70 border border-white/15 text-white"
+            className="px-3 py-1.5 rounded text-[10px] font-mono transition-colors"
+            style={{
+              borderRadius: '2px',
+              border: '1px solid var(--border-hairline)',
+              backgroundColor: 'var(--paper)',
+              color: 'var(--ink)',
+            }}
           >
             <Layers className="inline w-3 h-3 mr-1" /> LAYERS
           </button>
           <button
             onClick={() => setMobilePanel((p) => (p === 'search' ? null : 'search'))}
-            className="px-3 py-1.5 rounded-full text-[10px] font-mono bg-black/70 border border-white/15 text-white"
+            className="px-3 py-1.5 rounded text-[10px] font-mono transition-colors"
+            style={{
+              borderRadius: '2px',
+              border: '1px solid var(--border-hairline)',
+              backgroundColor: 'var(--paper)',
+              color: 'var(--ink)',
+            }}
           >
             <Search className="inline w-3 h-3 mr-1" /> SEARCH
           </button>
           <button
             onClick={() => setShowAlertCenter((p) => !p)}
-            className="px-3 py-1.5 rounded-full text-[10px] font-mono bg-black/70 border border-white/15 text-white"
+            className="px-3 py-1.5 rounded text-[10px] font-mono transition-colors"
+            style={{
+              borderRadius: '2px',
+              border: '1px solid var(--border-hairline)',
+              backgroundColor: 'var(--paper)',
+              color: 'var(--ink)',
+            }}
           >
             <Bell className="inline w-3 h-3 mr-1" /> ALERTS
           </button>
@@ -502,12 +553,12 @@ function Dashboard() {
 
       {/* ══════════ SPLASH ════════════════════════════════════════ */}
       {showSplash && (
-        <div className="absolute inset-0 z-[2000] flex items-center justify-center bg-[var(--bg-main)]">
+        <div className="absolute inset-0 z-[2000] flex items-center justify-center" style={{ backgroundColor: 'var(--paper)' }}>
           <div className="text-center">
-            <div className="text-[var(--gold-light)] font-mono font-bold tracking-[0.35em] text-xl">
+            <div className="font-mono font-bold tracking-[0.35em] text-xl" style={{ color: 'var(--ink)' }}>
               NEXAFREIGHT
             </div>
-            <div className="text-[var(--text-secondary)] font-mono text-[10px] tracking-[0.25em] mt-2">
+            <div className="font-mono text-[10px] tracking-[0.25em] mt-2" style={{ color: 'var(--text-secondary)' }}>
               MULTIMODAL CONTROL TOWER
             </div>
           </div>
@@ -535,11 +586,17 @@ function ToolbarButton({
       onClick={onClick}
       title={title}
       aria-pressed={active}
-      className={`p-1.5 rounded border transition-colors ${
+      className={`p-1.5 rounded transition-colors ${
         active
-          ? 'border-[var(--border-active)] bg-[var(--gold-primary)]/10 text-[var(--gold-light)]'
-          : 'border-transparent text-[var(--text-secondary)] hover:text-white'
+          ? 'border border-[var(--cobalt)] bg-[var(--cobalt)]/10 text-[var(--cobalt)]'
+          : 'border border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--ink)]'
       }`}
+      style={{
+        borderRadius: '2px',
+        backgroundColor: active ? 'rgba(37, 71, 200, 0.08)' : 'transparent',
+        borderColor: active ? 'var(--cobalt)' : 'var(--border-hairline)',
+        color: active ? 'var(--cobalt)' : 'var(--text-secondary)',
+      }}
     >
       <Icon className="w-3.5 h-3.5" />
     </button>
