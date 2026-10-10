@@ -27,8 +27,8 @@
   --bg-subtle: #FAFBF9;
 
   /* ── Typography ── */
-  --font-ui: var(--font-archivo), -apple-system, sans-serif;
-  --font-mono: var(--font-mono), ui-monospace, monospace;
+  --font-ui: var(--font-archivo), 'Archivo', -apple-system, sans-serif;
+  --font-mono: var(--font-plex-mono), 'IBM Plex Mono', ui-monospace, monospace;
 
   /* ── Spacing ── */
   --spacing-xs: 4px;
@@ -160,6 +160,7 @@ body {
    SIDEBAR
    ═══════════════════════════════════════════════════════════════ */
 
+/* Sidebar classes kept for reference but not used in fullscreen map layout */
 .sidebar {
   position: fixed;
   left: 0;
@@ -197,13 +198,6 @@ body {
   background-color: transparent;
 }
 
-/* ── Main content area adjustment ── */
-body > main,
-body > [data-role="main"] {
-  margin-left: 200px;
-  margin-top: 48px;
-}
-
 /* ═══════════════════════════════════════════════════════════════
    LOGIN PAGE — INTERACTIVE STATES
    ═══════════════════════════════════════════════════════════════ */
@@ -216,7 +210,8 @@ input[type="password"]:focus {
   outline-offset: 2px;
 }
 
-button:not(:disabled):hover {
+/* Scoped to explicit primary CTA buttons only — NOT all buttons */
+.btn-primary:not(:disabled):hover {
   background-color: var(--cobalt-pressed);
 }
 
@@ -1111,4 +1106,80 @@ textarea:focus-visible {
 .validation-table__status-icon {
   flex-shrink: 0;
   font-size: 12px;
+}
+
+
+/* ── Chartroom repair: flat fallbacks for legacy surfaces (Wave-1 patch) ── */
+.glass-panel {
+  background: var(--paper);
+  border: 1px solid var(--border-hairline);
+  border-radius: 4px;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+.provenance-live,
+.provenance-replay,
+.provenance-sim {
+  background: transparent;
+  color: var(--ink);
+  box-shadow: none;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   Chartroom — map popups as paper waybills
+   Neutralises maplibre's default popup chrome so the waybill card supplies
+   the entire surface: no white shell, no rounded corner, no drop shadow.
+   ══════════════════════════════════════════════════════════════════════════ */
+
+.maplibregl-popup-content {
+  background: transparent !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+/* The tip triangle is drawn in paper with a hairline edge. */
+.maplibregl-popup-anchor-top .maplibregl-popup-tip,
+.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+.maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
+  border-bottom-color: var(--border-hairline);
+}
+.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
+  border-top-color: var(--border-hairline);
+}
+.maplibregl-popup-anchor-left .maplibregl-popup-tip {
+  border-right-color: var(--border-hairline);
+}
+.maplibregl-popup-anchor-right .maplibregl-popup-tip {
+  border-left-color: var(--border-hairline);
+}
+
+/* Close control: ink on paper, square, no hover flare. */
+.maplibregl-popup-close-button {
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 5px;
+  border-radius: 0;
+  background: transparent;
+}
+.maplibregl-popup-close-button:hover {
+  background: var(--border-hairline);
+  color: var(--ink);
+}
+
+/* Waybill cards never animate in — a document does not fade. */
+[data-waybill] {
+  animation: none !important;
+}
+
+/* KPI band: tabular numerals so figures do not jitter as they poll. */
+[data-kpi] {
+  font-variant-numeric: tabular-nums;
+}
+[data-kpi]:last-of-type {
+  border-right: none;
 }
