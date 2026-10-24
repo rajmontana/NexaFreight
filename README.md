@@ -4,12 +4,11 @@
 
 ### Autonomous Multimodal Logistics & Maritime Intelligence Control Tower
 
-[![CI Pipeline](https://github.com/rajmontana/NexaFreight/actions/workflows/ci.yml/badge.svg)](https://github.com/rajmontana/NexaFreight/actions/workflows/ci.yml)
+[![CI](https://github.com/rajmontana/NexaFreight/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rajmontana/NexaFreight/actions/workflows/ci.yml)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![Next.js](https://img.shields.io/badge/Next.js-16.2-black.svg?logo=next.js&logoColor=white)](https://nextjs.org)
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB.svg?logo=python&logoColor=white)](https://python.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178C6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Tests Passing](https://img.shields.io/badge/Tests-1000%2B%20Passing-brightgreen.svg)]()
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 *An enterprise-grade platform uniting real-time AIS vessel telemetry, intermodal route optimization, predictive delay machine learning, automated disruption recovery, and an AI Operations Copilot powered by Google Gemini.*
@@ -33,7 +32,7 @@ Global supply chain operations are inherently fragmented. Ocean container shippi
 │                      Next.js 16 Frontend (Port 3000)                    │
 │   • Tactical 3D Globe & Flat Mercator Canvas (MapLibre GL)              │
 │   • Operations Manifest Ledger & Deep Shipment Dossier                  │
-│   • Operational Analytics & Prophet Demand Forecasting (Recharts)       │
+│   • Operational Analytics & StatsForecast AutoETS Demand Forecasting (Recharts)       │
 │   • 3-Way Disruption Triage Desk & Audit Trail Ledger                   │
 │   • Persistent AI Copilot Quick Dock (Google Gemini + Rule Engine)      │
 │   • Real-Time Position Stream Consumer (Server-Sent Events)             │
@@ -44,7 +43,7 @@ Global supply chain operations are inherently fragmented. Ocean container shippi
 │   • Telemetry Engine: AISStream live WebSocket & Linear Interpolator    │
 │   • Multimodal Router: Sea (searoute), Highway (ORS/OSRM), Air & Rail   │
 │   • Time-Expanded Graph Planner: Yen's k-shortest paths optimization    │
-│   • Predictive ML: LightGBM delay classifier & StatsForecast Prophet    │
+│   • Predictive ML: LightGBM delay classifier & StatsForecast AutoETS    │
 │   • Disruption Engine: SLA-cushion relative severity classification     │
 │   • Financial & ESG Engine: Waterfall P&L, demurrage & GLEC CO2 kg      │
 │   • Database: SQLite (local dev) / PostgreSQL 16 (production)           │
@@ -74,9 +73,9 @@ Global supply chain operations are inherently fragmented. Ocean container shippi
 - **Audit Logging**: Approved operator decisions commit directly to an immutable database ledger with before/after variance tracking.
 
 ### 3. Predictive Machine Learning & Forecasting
-- **Delay Classifier (LightGBM)**: Trained on historical international supply chain data with strict chronological splits and post-hoc leakage bans. **Validation AUC: 0.7315**, PR-AUC: 0.791.
-- **Demand Forecasting (Prophet / StatsForecast)**: Models forward cargo volume across **79 international trade corridors** with 80% confidence intervals. **WAPE: 32.16%** (+26.9% lift over seasonal-naive baselines).
-- **ETA Quantile Residual Estimator**: Quantile regression evaluating $p_{10}$, $p_{50}$, and $p_{85}$ delay margins for operational risk banding (`ON_TIME`, `MEDIUM`, `HIGH`, `BREACH`).
+- **Delay Classifier (LightGBM)**: Trained on historical supply chain data with strict chronological splits and post-hoc leakage bans. **Validation AUC: 0.7315**, PR-AUC: 0.791 (predominantly recovers synthetic mode-schedule labelling rules; see Limitations).
+- **Demand Forecasting (StatsForecast AutoETS)**: Models forward cargo volume across **79 international trade corridors** with 80% confidence intervals. **WAPE: 32.16%** (+26.9% lift over seasonal-naive baselines; note that underlying DataCo order volumes are synthetic).
+- **ETA Quantile Residual Estimator**: Calibrated empirical lane transit-time residual quantiles evaluating $p_{10}$, $p_{50}$, and $p_{85}$ margins for operational risk banding (`ON_TIME`, `MEDIUM`, `HIGH`, `BREACH`). Provenance: `DERIVED`.
 
 ### 4. Operational Financials & GLEC Carbon Accounting
 - **Waterfall P&L Engine**: Real-time freight revenues, fuel adjustment factors (BAF), terminal handling charges (THC), and detention risk in Indian Rupees (₹) and USD.
@@ -127,7 +126,7 @@ The frontend is organized into 5 dedicated, high-density operational surfaces:
 3. **Shipment Dossier (`/shipments/[id]`)**:
    - Deep-dive operational view featuring live time-to-destination countdowns, schedule slip counters, route mini-maps, sequential milestone leg cards, itemized P&L breakdowns, and Copilot risk verdicts.
 4. **Operational Insights (`/insights`)**:
-   - Comprehensive analytics suite with carrier SLA compliance trends, modal GLEC CO2 footprint ledgers, demurrage loss waterfalls, and the MOD-407 Prophet demand forecast curves for 79 trade lanes.
+   - Comprehensive analytics suite with carrier SLA compliance trends, modal GLEC CO2 footprint ledgers, demurrage loss waterfalls, and the MOD-407 StatsForecast AutoETS demand forecast curves for 79 trade lanes.
 5. **Disruption Queue (`/alerts`)**:
    - Incident queue classifying bottlenecks by SLA cushion impact with the **3-Way Recovery Desk** modal for executing Accept, Divert, or Modal Shift decisions.
 
@@ -139,7 +138,7 @@ The frontend is organized into 5 dedicated, high-density operational surfaces:
 .
 ├── backend/
 │   ├── migrations/             # Alembic database migration chain
-│   ├── models/                 # Pre-trained ML model artifacts (LightGBM, Prophet)
+│   ├── models/                 # Pre-trained ML model artifacts (LightGBM, StatsForecast AutoETS)
 │   ├── scripts/                # Data ingestion pipelines, seeding & fleet sync
 │   ├── src/nexafreight/        # Application source code
 │   │   ├── api/                # FastAPI routers (shipments, alerts, telemetry, copilot, etc.)
@@ -227,8 +226,11 @@ uvicorn nexafreight.main:app --host 0.0.0.0 --port 8000 --reload
 cd frontend
 
 # 2. Configure environment variables
+# In development, client requests route through same-origin Next.js rewrites at /api/nexa.
+# For production deployments (Docker / Vercel), set NEXA_BACKEND_URL (or BACKEND_URL)
+# to point to your backend origin (e.g. https://nexafreight-backend.onrender.com).
+# Stale NEXT_PUBLIC_API_URL has been eliminated.
 cp .env.example .env.local
-# Verify NEXT_PUBLIC_NEXA_API_URL=http://localhost:8000
 
 # 3. Install Node dependencies
 npm ci
@@ -239,9 +241,11 @@ npm run dev
 
 *Open your browser at: `http://localhost:3000`*
 
-**Default Operator Credentials:**
-- **Email:** `operator@nexafreight.dev`
-- **Password:** `changeme123`
+**Operator Authentication:**
+- Seed scripts create `operator@nexafreight.dev` reading `SEED_PASSWORD` from the environment, or auto-generate a secure random password printed to console at seed time:
+  ```bash
+  SEED_PASSWORD=my_secure_password python backend/scripts/seed_demo_data.py
+  ```
 
 ---
 
@@ -269,6 +273,16 @@ npm run build
 
 ---
 
+## 🚢 Docker & Deployment Hygiene
+
+- **Non-Root Containers**: Both `docker/Dockerfile.backend` (system user `nexafreight`, UID 1001) and `docker/Dockerfile.frontend` (system user `nextjs`, UID 1001) run unprivileged with explicit directory ownership on runtime data/model paths.
+- **Migration Concurrency Guard**: Alembic migrations acquire a PostgreSQL transaction-level advisory lock (`SELECT pg_advisory_xact_lock(982734123)`) to serialize simultaneous startup migrations across multi-container or replica rollouts.
+- **Startup Migration Flag**: Controlled via `RUN_MIGRATIONS` (defaults to `true` for local `docker-compose.yml`, explicitly set to `false` in production `render.yaml` to prevent automatic migrations on container boot).
+- **Cold-Start Indicator**: Built-in responsive UI banner (`BackendColdStartBanner`) alerts operators when a free-tier backend is waking from sleep (~50s cold start), polling until operational status is confirmed.
+- **Umami Telemetry**: Hostname configured dynamically via `UMAMI_HOST` or `UMAMI_URL` rather than hardcoded container addresses.
+
+---
+
 ## 🔌 API Summary
 
 | Method | Endpoint | Description |
@@ -285,6 +299,15 @@ npm run build
 | `POST` | `/api/v1/decisions` | Commits approved operator decision to immutable audit ledger |
 | `GET` | `/api/v1/analytics/summary` | Executive KPI scorecard, volume, revenue, and CO2 emissions |
 | `POST` | `/api/v1/copilot/chat` | Dispatches query to AI Copilot (deterministic rule / Google Gemini) |
+
+---
+
+## ⚠️ Model Limitations & Scientific Benchmarks
+
+- **Delay Risk Classifier (Synthetic Label Recovery)**: Trained on the DataCo Smart Supply Chain dataset. Single-feature evaluation shows `scheduled_shipping_days` alone achieves **0.7289** test ROC-AUC, exceeding the full 14-feature LightGBM model (**0.7273**; mean difference -0.0016, 95% bootstrap CI `[-0.0075, +0.0044]`). The full model adds zero incremental predictive value over scheduled shipping days alone or a joint `(shipping_mode x scheduled_shipping_days)` baseline. Removing mode and schedule collapses test ROC-AUC from 0.7273 to **0.5007** (random guessing). Furthermore, "shipping mode" in DataCo is a proxy for commercial service classes (`Standard Class` → SEA, `Second Class` → RAIL, `First Class / Same Day` → AIR; 0 ROAD rows exist), each with static scheduled days. The classifier predominantly recovers DataCo's deterministic synthetic labelling rule rather than real-world delay dynamics; test AUC (~0.727) does not indicate real-world operational delay predictability. LightGBM early stopping (not Optuna trial limits) halts tree induction at iteration 3 (`best_iteration: 3`) because additional trees add no genuine signal beyond the mode mapping.
+- **ETA Quantile Estimators ($p_{10}, p_{50}, p_{85}$)**: Shipped with provenance `DERIVED` as service-level empirical bands from synthetic DataCo delays across historical modes (`AIR`: $[1, 1, 1]$, `RAIL`: $[0, 2, 4]$, `SEA`: $[-2, 0, 2]$ days; ROAD and DEFAULT are heuristic assumptions). Serving endpoints (`/api/predict/eta` and `/api/shipments/{id}/predict`) serve directly from `LANE_QUANTILES_TABLE` and never deserialize `model.joblib`. The LightGBM quantile regression trial (-0.23% to -1.94% pinball lift against empirical baselines) is preserved in `backend/eval/` as a documented negative benchmark.
+- **Demand Forecasting (Synthetic DataCo Volumes)**: `StatsForecast AutoETS` generates calibrated volume forecasts (WAPE: 32.16%, +26.9% lift over seasonal-naive baselines across 79 lanes), but operators should note that DataCo order volumes are synthetically generated, reflecting procedural order generation rather than macroeconomic trade cycles.
+- **Data Provenance**: Explicit distinction between live real-time signals (`REAL`), calibrated empirical benchmarks (`CALIBRATED`), mathematically reconstructed historical orders/routes (`DERIVED`), and simulation intervals (`SIMULATED`).
 
 ---
 
