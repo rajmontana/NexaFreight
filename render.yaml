@@ -14,3 +14,17 @@ services:
         generateValue: true
       - key: RUN_MIGRATIONS
         value: "false"
+      - key: ENVIRONMENT
+        value: "production"
+      - key: ENABLE_SCHEDULER
+        value: "true"
+      - key: ENABLE_BACKGROUND_SCHEDULER
+        value: "true"
+      - key: ENABLE_AIS_LISTENER
+        value: "true"
+      - key: ENABLE_POSITION_INTERPOLATOR
+        value: "true"
+      - key: ENABLE_DISRUPTION_DETECTOR
+        value: "true"
+      - key: ENABLE_SLA_CHECKER
+        value: "true"

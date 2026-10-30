@@ -1,7 +1,11 @@
-import { describe, it, expect } from 'vitest'
-import { buildSSEUrl, parsePositionPayload } from './useSSEPositions'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { buildSSEUrl, fetchStreamTicket, parsePositionPayload, pruneStalePositions } from './useSSEPositions'
 
 describe('useSSEPositions helper functions', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
   describe('buildSSEUrl', () => {
     it('constructs correct SSE endpoint URL without token', () => {
       const url = buildSSEUrl('http://localhost:8000')
@@ -14,24 +18,59 @@ describe('useSSEPositions helper functions', () => {
     })
 
     it('appends ticket query param when ticket is provided', () => {
-      const url = buildSSEUrl('http://localhost:8000', 'jwt-token-123')
-      expect(url).toBe('http://localhost:8000/api/map/positions/stream?ticket=jwt-token-123')
+      const url = buildSSEUrl('http://localhost:8000', 'stream-ticket-abc')
+      expect(url).toBe('http://localhost:8000/api/map/positions/stream?ticket=stream-ticket-abc')
     })
 
     it('path-prefix apiUrl builds a same-origin proxied URL (reverse-proxy deployments)', () => {
-      // node env: stub the browser global the hook reads
       ;(globalThis as Record<string, unknown>).window = {
         location: { origin: 'https://preview.example.app' },
       }
       try {
-        const url = buildSSEUrl('/api/nexa', 'jwt-token-123')
-        // rewrite: /api/nexa/map/positions/stream -> backend /api/map/positions/stream
+        const url = buildSSEUrl('/api/nexa', 'ticket-xyz')
         expect(url).toBe(
-          'https://preview.example.app/api/nexa/map/positions/stream?ticket=jwt-token-123'
+          'https://preview.example.app/api/nexa/map/positions/stream?ticket=ticket-xyz'
         )
       } finally {
         delete (globalThis as Record<string, unknown>).window
       }
+    })
+  })
+
+  describe('fetchStreamTicket', () => {
+    it('POSTs /api/map/positions/stream-ticket with Bearer token and returns ticket', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ ticket: 'mock-ticket-999', expires_in: 60 }),
+      })
+      vi.stubGlobal('fetch', mockFetch)
+
+      const ticket = await fetchStreamTicket('http://localhost:8000', 'user-jwt-token')
+
+      expect(ticket).toBe('mock-ticket-999')
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://localhost:8000/api/map/positions/stream-ticket',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer user-jwt-token',
+          },
+        }
+      )
+    })
+
+    it('throws error when server returns non-ok status', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 401,
+      })
+      vi.stubGlobal('fetch', mockFetch)
+
+      await expect(
+        fetchStreamTicket('http://localhost:8000', 'bad-token')
+      ).rejects.toThrow('Failed to obtain stream ticket: HTTP 401')
     })
   })
 
@@ -117,6 +156,50 @@ describe('useSSEPositions helper functions', () => {
       expect(secondMap['vessel-1'].lat).toBe(10.5)
       expect(secondMap['vessel-1'].lon).toBe(20.6)
       expect(secondMap['vessel-1'].speed_knots).toBe(13.5)
+    })
+  
+    it('defaults missing provenance to SIMULATED, never REAL (item 14)', () => {
+      const payload = JSON.stringify([
+        {
+          asset_id: 'truck-unmarked',
+          lat: 51.5,
+          lon: -0.12,
+        },
+      ])
+      const { updatedMap } = parsePositionPayload(payload)
+      expect(updatedMap['truck-unmarked'].provenance).toBe('SIMULATED')
+    })
+  })
+
+  describe('pruneStalePositions', () => {
+    it('prunes positions older than maxAgeMinutes', () => {
+      const now = Date.now()
+      const freshTime = new Date(now - 5 * 60 * 1000).toISOString() // 5m ago
+      const staleTime = new Date(now - 20 * 60 * 1000).toISOString() // 20m ago
+
+      const positions = {
+        'asset-fresh': {
+          asset_id: 'asset-fresh',
+          asset_type: 'SEA',
+          lat: 10,
+          lon: 20,
+          provenance: 'REAL',
+          timestamp: freshTime,
+        },
+        'asset-stale': {
+          asset_id: 'asset-stale',
+          asset_type: 'ROAD',
+          lat: 30,
+          lon: 40,
+          provenance: 'SIMULATED',
+          timestamp: staleTime,
+        },
+      } as any
+
+      const { prunedMap, prunedCount } = pruneStalePositions(positions, 15, now)
+      expect(prunedCount).toBe(1)
+      expect(prunedMap['asset-fresh']).toBeDefined()
+      expect(prunedMap['asset-stale']).toBeUndefined()
     })
   })
 })

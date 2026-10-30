@@ -34,13 +34,15 @@ flowchart TD
   - Production builds never issue requests to `localhost` or `127.0.0.1`.
   - Bearer tokens are never attached to cross-origin or loopback requests.
 
-### ADR-02: Short-Lived SSE Stream Tickets (SEC-03)
+### ADR-02: Short-Lived Single-Use SSE Stream Tickets (SEC-03)
 - **Problem**: Standard browser `EventSource` cannot send custom `Authorization: Bearer` headers. Passing long-lived session JWTs in query parameters (`?token=...`) leaks tokens in access logs, proxy caches, and browser history.
 - **Solution**:
-  1. Frontend calls `POST /api/map/positions/stream-ticket` with its Authorization header.
-  2. Backend issues an HMAC-signed single-use ticket valid for 60 seconds with claim `scope: "stream_positions"`.
-  3. Frontend opens `EventSource('/api/map/positions/stream?ticket=<ticket>')`.
-  4. Query param `?token=` is deprecated and rejected backend-wide.
+  1. Frontend calls `POST /api/map/positions/stream-ticket` with its Authorization header before every connect and reconnect.
+  2. Backend issues an HMAC-signed single-use ticket valid for 60 seconds with claim `scope: "stream_positions"` and unique `jti`.
+  3. Frontend opens `EventSource('/api/map/positions/stream?ticket=<ticket>')`. The URL carries only the single-use ticket, never the user JWT.
+  4. Backend verifies and immediately consumes the ticket `jti` in a TTL cache, enforcing single-use and preventing replay attacks.
+  5. Access tokens are rejected as stream tickets, and stream tickets are rejected as access tokens. Stream lifetime is capped at 900s (~15 min), triggering an automatic client refetch and reconnect.
+  6. Query param `?token=` is deprecated and rejected backend-wide.
 
 ### ADR-03: Append-Only Immutable Audit Log (SEC-09)
 - **Problem**: Compliance and security require that operational decisions, operator approvals, and LLM reasoning traces cannot be tampered with or purged.
@@ -52,18 +54,18 @@ flowchart TD
 ### ADR-04: Out-of-Process Nightly Cron Ingestion
 - **Problem**: In-process background schedulers (e.g. APScheduler) in multi-worker or autoscaling container environments cause duplicate job execution, memory leaks, and job overlap.
 - **Solution**:
-  - Production containers disable internal scheduling loops (`ENABLE_BACKGROUND_SCHEDULER=false`).
-  - Nightly syncs are triggered via `.github/workflows/nightly.yml` sending an HMAC-SHA256 signed request to `POST /internal/nightly`.
+  - In single-worker production demo environments, internal background workers are enabled (`ENABLE_SCHEDULER=true`) to run the position interpolator, disruption detector, SLA checker, and AIS stream listener.
+  - Multi-worker or autoscaling environments can disable internal scheduling loops (`ENABLE_BACKGROUND_SCHEDULER=false`), relying on `.github/workflows/nightly.yml` sending an HMAC-SHA256 signed request to `POST /internal/nightly`.
   - Constant-time verification (`hmac.compare_digest`) and a 300-second timestamp drift window prevent replay attacks.
 
-### ADR-05: GLEC Framework v3.2 Emissions Accounting
+### ADR-05: GLEC Framework Emissions Accounting
 - **Problem**: Divergent emission factors across modules caused mathematical discrepancies between leg-level emissions and Network KPI aggregations.
 - **Solution**:
-  - Unified default emission factors derived from GLEC Framework v3.2:
-    - **AIR**: 602.0 g CO2e / tonne-km (long-haul belly freight)
-    - **ROAD**: 62.0 g CO2e / tonne-km (heavy articulated truck)
-    - **RAIL**: 22.0 g CO2e / tonne-km (continental diesel/electric mix)
-    - **SEA**: 16.1 g CO2e / tonne-km (container vessel 8,000–14,999 TEU)
+  - Unified default emission factors derived from GLEC default intensity factors (basis not independently verified):
+    - **AIR**: 602.0 g CO2e / tonne-km
+    - **ROAD**: 62.0 g CO2e / tonne-km
+    - **RAIL**: 22.0 g CO2e / tonne-km
+    - **SEA**: 16.1 g CO2e / tonne-km
   - All calculation paths (`params.py`, `route_planner.py`, `financial_engine.py`, migration backfills) consume the centralized `DEFAULT_CO2_FACTORS` source of truth.
 
 ---

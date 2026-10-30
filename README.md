@@ -11,11 +11,19 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178C6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-*An enterprise-grade platform uniting real-time AIS vessel telemetry, intermodal route optimization, predictive delay machine learning, automated disruption recovery, and an AI Operations Copilot powered by Google Gemini.*
+*A multimodal logistics control tower uniting real-time AIS vessel telemetry, intermodal route optimization, predictive delay machine learning, automated disruption recovery, and an AI Operations Copilot powered by Google Gemini.*
 
 ---
 
 </div>
+
+## 🌐 Live Production Deployment
+
+- **Backend API (Render)**: [https://nexafreight-backend.onrender.com](https://nexafreight-backend.onrender.com)
+- **Health Probes**: [/healthz](https://nexafreight-backend.onrender.com/healthz) (Liveness) &bull; [/readyz](https://nexafreight-backend.onrender.com/readyz) (Neon PostgreSQL Readiness)
+- **Release Version**: `v1.0.2` (Hardened production deployment, single-use SSE stream tickets, masked `/docs`, and multi-arch Docker images)
+
+---
 
 ## 📌 Overview
 
@@ -204,6 +212,8 @@ cp .env.example .env
 alembic upgrade head
 
 # 6. Seed operational data & fleet orchestrator
+# Optionally export SEED_PASSWORD (or omit to let the script generate a secure random password)
+export SEED_PASSWORD="change-me-to-a-secure-password"
 python scripts/seed_user.py
 python scripts/06_seed_analytics.py
 python scripts/activate_and_seed_positions.py
