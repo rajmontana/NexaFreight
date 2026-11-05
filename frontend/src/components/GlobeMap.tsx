@@ -3,6 +3,11 @@
 import { useEffect, useRef, useState, useCallback, memo } from 'react';
 import * as maplibregl from 'maplibre-gl';
 
+// Configure local static MapLibre GL worker to prevent worker resolution failures
+if (typeof window !== 'undefined' && typeof (maplibregl as any).setWorkerUrl === 'function') {
+  (maplibregl as any).setWorkerUrl('/maplibre-gl-worker.mjs');
+}
+
 
 /* Map pigment constants — were lib/map-palette.ts before Phase 0 removed it.
  * Values mirror the `--map-*` custom properties in globals.css; the palette is
@@ -956,25 +961,25 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     
-    // Select basemap style
-    // CHARTROOM: 'paper' (positron) is the default basemap; 'dark' stays available
-    const styleUrl = initialStyleRef.current === 'paper'
-      ? 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json'
-      : 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
+    // OpenFreeMap Positron (clean paper cartography, no API key, zero watermarks)
+    const isPaper = initialStyleRef.current === 'paper';
+    const openFreeMapStyle = isPaper
+      ? 'https://tiles.openfreemap.org/styles/positron'
+      : 'https://tiles.openfreemap.org/styles/dark';
 
     const container = containerRef.current;
     const baseOptions = {
       container,
-      style: styleUrl,
-      center: [25.48, 42.70] as [number, number], zoom: 6.5, minZoom: 1.5, maxZoom: 18,
+      style: openFreeMapStyle,
+      center: [20.0, 25.0] as [number, number],
+      zoom: 2.8,
+      minZoom: 1.5,
+      maxZoom: 18,
+      renderWorldCopies: false, // Restrict to exactly one world map length (no infinite horizontal wrap)
       attributionControl: false as const,
-      maxPitch: 85,
+      maxPitch: 60,
+      fadeDuration: 0, // Instant tile rendering for crisp 60fps interaction
       transformRequest: (url: string) => {
-        // Route all CARTO CDN requests through the internal Next.js proxy API
-        if (url.includes('cartocdn.com')) {
-          const baseUrl = typeof window !== 'undefined' ? window.location.origin : '';
-          return { url: `${baseUrl}/api/proxy-tiles?url=${encodeURIComponent(url)}` };
-        }
         return { url };
       },
     };
@@ -1005,9 +1010,15 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
     }
     if (!map) return;
 
+    map.on('error', (e) => {
+      console.warn('[NexaFreight Map Error]:', e.error?.message || e);
+    });
+
     map.on('load', () => {
       mapRef.current = map;
       map.resize();
+      map.setRenderWorldCopies(false);
+      map.setMinZoom(1.5);
       
       // Theme colors
       const isGhost = theme === 'ghost';
@@ -2997,6 +3008,7 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
         innerEl.style.justifyContent = 'center';
         innerEl.style.transform = `rotate(${alignedHeading}deg)`;
         innerEl.style.transition = 'transform 4s linear';
+        innerEl.style.filter = 'drop-shadow(0 2px 5px rgba(0,0,0,0.22))';
         innerEl.innerHTML = getAssetMarkerSvg(normType, 0, pos.speed_knots);
         el.appendChild(innerEl);
 
@@ -3081,21 +3093,33 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
     if (!mapReady || !mapRef.current) return;
     const map = mapRef.current;
     try {
-      (map as any).setProjection({ type: projection });
       if (projection === 'globe') {
-        map.easeTo({ pitch: 20, duration: 1200 });
         try {
-          (map as any).setSky({
-            'sky-color': '#04040A',
-            'sky-horizon-blend': 0.5,
-            'horizon-color': '#0a0a1a',
-            'horizon-fog-blend': 0.3,
-            'fog-color': '#04040A',
-            'fog-ground-blend': 0.9,
-          });
-        } catch (e: any) { console.warn('[NexaFreight] Suppressed error:', e instanceof Error ? e.message : e); }
+          if (typeof (map as any).setProjection === 'function') {
+            (map as any).setProjection({ type: 'globe' });
+          }
+          map.easeTo({ pitch: 20, duration: 1200 });
+          try {
+            (map as any).setSky({
+              'sky-color': '#04040A',
+              'sky-horizon-blend': 0.5,
+              'horizon-color': '#0a0a1a',
+              'horizon-fog-blend': 0.3,
+              'fog-color': '#04040A',
+              'fog-ground-blend': 0.9,
+            });
+          } catch (e: any) { console.warn('[NexaFreight] Suppressed error:', e instanceof Error ? e.message : e); }
+        } catch (e) {
+          console.warn('[NexaFreight] Globe projection warning:', e);
+        }
       } else {
-        map.easeTo({ pitch: 0, duration: 800 });
+        try {
+          if (map.getPitch() > 0) {
+            map.easeTo({ pitch: 0, duration: 800 });
+          }
+        } catch (e) {
+          console.warn('[NexaFreight] Pitch reset error:', e);
+        }
       }
     } catch (e: any) {
       console.warn('Projection switch failed:', e);
@@ -3487,25 +3511,38 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
     if (!mapReady || !mapRef.current || !followUser || !userLocation) return;
     // While navigating, sit close in and rotate the map so travel direction is
     // "up" — reading a turn off a north-locked map at speed does not work.
-    mapRef.current.easeTo({
-      center: [userLocation.lng, userLocation.lat],
-      ...(navigating
-        ? {
-            zoom: Math.max(mapRef.current.getZoom(), 16.5),
-            pitch: 50,
-            ...(typeof userLocation.heading === 'number' && !Number.isNaN(userLocation.heading)
-              ? { bearing: userLocation.heading }
-              : {}),
-          }
-        : {}),
-      duration: 700,
-    });
+    try {
+      mapRef.current.easeTo({
+        center: [userLocation.lng, userLocation.lat],
+        ...(navigating
+          ? {
+              zoom: Math.max(mapRef.current.getZoom(), 16.5),
+              pitch: 50,
+              ...(typeof userLocation.heading === 'number' && !Number.isNaN(userLocation.heading)
+                ? { bearing: userLocation.heading }
+                : {}),
+            }
+          : {}),
+        duration: 700,
+      });
+    } catch (e) {
+      console.warn('[NexaFreight] followUser easeTo warning:', e);
+    }
   }, [mapReady, followUser, userLocation, navigating]);
 
-  // Restore a plain north-up view when guidance ends.
+  // Restore a plain north-up view only when active guidance ends.
+  const prevNavigatingRef = useRef(navigating);
   useEffect(() => {
-    if (!mapReady || !mapRef.current || navigating) return;
-    mapRef.current.easeTo({ pitch: 0, bearing: 0, duration: 600 });
+    const wasNavigating = prevNavigatingRef.current;
+    prevNavigatingRef.current = navigating;
+    if (!mapReady || !mapRef.current) return;
+    if (wasNavigating && !navigating) {
+      try {
+        mapRef.current.easeTo({ pitch: 0, bearing: 0, duration: 600 });
+      } catch (e) {
+        console.warn('[NexaFreight] restore north-up easeTo warning:', e);
+      }
+    }
   }, [mapReady, navigating]);
 
   // ── AIRPORTS FOR WATCHED AIRCRAFT ──

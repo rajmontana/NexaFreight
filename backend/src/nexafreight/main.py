@@ -262,6 +262,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
+        allow_origin_regex=r"https://.*\.vercel\.app|https://.*\.onrender\.com",
         allow_credentials=True,  # Required for JWT in Authorization header
         allow_methods=["*"],
         allow_headers=["*"],
@@ -343,17 +344,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tags=["health"],
         include_in_schema=False,
     )
+    @app.get(
+        "/api/health",
+        response_model=HealthResponse,
+        tags=["health"],
+        include_in_schema=False,
+    )
     async def root_health_check(
         health_resp: HealthResponse = Depends(health.health_check),
     ) -> HealthResponse:
         return health_resp
 
     @app.get("/healthz", tags=["health"], include_in_schema=False)
+    @app.get("/api/healthz", tags=["health"], include_in_schema=False)
     async def healthz_check() -> dict[str, str]:
         """Liveness probe: no database touch."""
         return {"status": "ok"}
 
     @app.get("/readyz", tags=["health"], include_in_schema=False)
+    @app.get("/api/readyz", tags=["health"], include_in_schema=False)
     async def readyz_check() -> JSONResponse:
         """Readiness probe: checks DB connection with a 2s timeout."""
         import asyncio

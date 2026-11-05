@@ -61,17 +61,16 @@ function computeShipmentRiskAndConfidence(item: ShipmentListItem): {
 }
 
 function estimateShipmentCostUsd(item: ShipmentListItem): number {
+  if (item.estimated_cost != null && item.estimated_cost > 0) {
+    return item.estimated_cost;
+  }
+  // Calibrated transport freight benchmark by mode
   switch (item.mode) {
-    case 'AIR':
-      return 8400;
-    case 'SEA':
-      return 2650;
-    case 'ROAD':
-      return 1450;
-    case 'RAIL':
-      return 1850;
-    default:
-      return 2200;
+    case 'AIR': return 6500;
+    case 'SEA': return 2100;
+    case 'RAIL': return 1550;
+    case 'ROAD': return 1100;
+    default: return 1800;
   }
 }
 
