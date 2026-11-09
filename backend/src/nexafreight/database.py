@@ -80,20 +80,38 @@ def create_engine(settings: Settings | None = None, *, echo: bool | None = None)
     }
 
     if not is_sqlite:
-        engine_kwargs.update(
-            pool_size=5,
-            max_overflow=10,
-            pool_pre_ping=True,
-        )
+        # Serverless optimization: use NullPool on pooled Neon endpoints or in production
+        # to allow compute to scale to 0 when idle without holding open TCP connections
+        if "-pooler." in database_url or settings.is_production:
+            from sqlalchemy.pool import NullPool
+            engine_kwargs["poolclass"] = NullPool
+        else:
+            engine_kwargs.update(
+                pool_size=5,
+                max_overflow=10,
+                pool_recycle=300,
+                pool_pre_ping=True,
+            )
 
     # PgBouncer transaction mode (e.g. Neon pooled endpoint) is
-    # incompatible with cached prepared statements.  Values must be
-    # INTs - the URL string form crashes asyncpg at connect.
-    _pg_connect_args = (
-        {"statement_cache_size": 0, "prepared_statement_cache_size": 0}
-        if database_url.startswith("postgresql+asyncpg")
-        else {}
-    )
+    # incompatible with cached prepared statements. Values must be INTs.
+    # command_timeout=30 gives sleeping serverless instances time to wake up.
+    _pg_connect_args: dict[str, Any] = {}
+    if database_url.startswith("postgresql+asyncpg"):
+        _pg_connect_args = {
+            "statement_cache_size": 0,
+            "prepared_statement_cache_size": 0,
+            "timeout": 15,
+            "command_timeout": 30,
+        }
+        is_loopback = "localhost" in database_url or "127.0.0.1" in database_url
+        if not is_loopback:
+            try:
+                import certifi
+                import ssl
+                _pg_connect_args["ssl"] = ssl.create_default_context(cafile=certifi.where())
+            except Exception:
+                pass
     engine = create_async_engine(database_url, connect_args=_pg_connect_args, **engine_kwargs)
 
     if is_sqlite:
@@ -131,6 +149,14 @@ def create_test_engine(database_url: str = "sqlite+aiosqlite:///:memory:") -> As
             "statement_cache_size": 0,
             "prepared_statement_cache_size": 0,
         }
+        is_loopback = "localhost" in database_url or "127.0.0.1" in database_url
+        if not is_loopback:
+            try:
+                import certifi
+                import ssl
+                connect_args["ssl"] = ssl.create_default_context(cafile=certifi.where())
+            except Exception:
+                pass
     else:
         connect_args = {}
 

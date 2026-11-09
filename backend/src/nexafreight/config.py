@@ -76,6 +76,10 @@ class Settings(BaseSettings):
         default=True,
         description="Enable/disable the background AIS listener worker",
     )
+    enable_position_db_persistence: bool = Field(
+        default=False,
+        description="Persist high-frequency 5s/30s telemetry pings to database. False preserves serverless compute.",
+    )
     enable_position_interpolator: bool = Field(
         default=True,
         description="Enable/disable the background position interpolator worker",
@@ -120,6 +124,10 @@ class Settings(BaseSettings):
 
     gemini_api_key: SecretStr | None = Field(default=None)
     gemini_model: str = Field(default="gemini-1.5-flash")
+
+    # Groq AI (ultra-fast cloud inference)
+    groq_api_key: SecretStr | None = Field(default=None)
+    groq_model: str = Field(default="llama-3.3-70b-versatile")
 
     # Ollama (local, no key)
     ollama_base_url: str = Field(default="http://localhost:11434")
@@ -184,9 +192,11 @@ class Settings(BaseSettings):
         return self.environment == "test"
 
     # --- Validators ---
-    @field_validator("aisstream_api_key", "ors_api_key", "gemini_api_key", mode="before")
+    @field_validator("aisstream_api_key", "ors_api_key", "gemini_api_key", "groq_api_key", mode="before")
     @classmethod
     def empty_str_to_none(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            v = v.strip().strip('"\'').strip()
         if v == "" or (isinstance(v, SecretStr) and not v.get_secret_value()):
             return None
         return v

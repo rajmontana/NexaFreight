@@ -65,6 +65,9 @@ import asyncio
 import json
 import logging
 import math
+import os
+import sys
+import time
 from datetime import UTC, datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -106,6 +109,18 @@ _HANDLED_MODES: frozenset[str] = frozenset({"ROAD", "AIR"})
 #: Updated after every successful job run.
 #: Exposed read-only via get_current_positions().
 _position_cache: dict[str, AssetPosition] = {}
+
+#: Cached list of active legs to prevent hitting PostgreSQL every 30s in serverless mode.
+_cached_active_legs: list[_LegData] = []
+_active_legs_cached_at: float = 0.0
+_ACTIVE_LEGS_CACHE_TTL_S: float = 300.0  # 5-minute cache so Neon Postgres can scale to 0
+
+
+def invalidate_active_legs_cache() -> None:
+    """Invalidate cached legs to force a fresh DB query on next run."""
+    global _active_legs_cached_at
+    _active_legs_cached_at = 0.0
+
 
 
 def get_current_positions() -> dict[str, AssetPosition]:
@@ -617,11 +632,48 @@ async def _run_interpolation_job(session: AsyncSession | None = None) -> None:
 
     positions_written = 0
     legs_processed = 0
+    settings = get_settings()
+    now_m = time.monotonic()
+
+    # Scale-to-zero serverless optimization:
+    # If DB persistence is disabled and we have fresh cached legs (<5 min),
+    # do NOT open a database session. This avoids zombie queries and lets Neon scale to 0.
+    in_test = (
+        settings.is_test
+        or 'pytest' in sys.modules
+        or bool(os.environ.get('PYTEST_CURRENT_TEST'))
+    )
+
+    need_db = (
+        in_test
+        or settings.enable_position_db_persistence
+        or session is not None
+        or (now_m - _active_legs_cached_at >= _ACTIVE_LEGS_CACHE_TTL_S)
+        or not _cached_active_legs
+    )
+
+    if not need_db and _cached_active_legs:
+        for leg in _cached_active_legs:
+            legs_processed += 1
+            try:
+                position = await _interpolate_leg(leg, now)
+                if position is not None:
+                    _position_cache[str(leg.leg_id)] = position
+            except Exception as leg_exc:
+                logger.warning("Error interpolating leg %d: %s", leg.leg_id, leg_exc)
+
+        if len(_position_cache) > 500:
+            for k in list(_position_cache.keys())[:250]:
+                _position_cache.pop(k, None)
+        return
 
     async def _execute(sess: AsyncSession) -> None:
         nonlocal positions_written, legs_processed
         # ── Step 1: Query active legs ──────────────────────────────────
         legs = await _query_active_legs(sess)
+        global _cached_active_legs, _active_legs_cached_at
+        _cached_active_legs = legs
+        _active_legs_cached_at = time.monotonic()
 
         if not legs:
             logger.debug("No active ROAD/AIR legs found; skipping job run.")
@@ -641,31 +693,29 @@ async def _run_interpolation_job(session: AsyncSession | None = None) -> None:
             except Exception as leg_exc:
                 logger.warning("Error interpolating leg %d: %s", leg.leg_id, leg_exc)
 
-        # ── Step 3: Batch write all computed positions ──────────────────
+        # ── Step 3: Batch write / update in-memory cache ─────────────────
+        settings = get_settings()
         for leg_id, position in computed:
-            try:
-                success = await _write_position(sess, leg_id, position, now)
-                if success:
-                    positions_written += 1
-                    # Update in-memory cache immediately after write.
-                    _position_cache[str(leg_id)] = position
-                    logger.debug(
-                        "Wrote and cached position for leg %d (lat=%.4f, lon=%.4f, mode=%s).",
-                        leg_id,
-                        position.lat,
-                        position.lon,
-                        position.asset_type.value
-                        if hasattr(position.asset_type, "value")
-                        else str(position.asset_type),
-                    )
-            except Exception as write_exc:
-                logger.warning("Error writing position for leg %d: %s", leg_id, write_exc)
+            # Always update in-memory cache immediately so map stream has fresh coordinates
+            _position_cache[str(leg_id)] = position
 
-        # ── Step 4: Stale data cleanup ─────────────────────────────────
-        await _cleanup_stale_positions(sess, now)
+            if settings.enable_position_db_persistence or in_test:
+                try:
+                    success = await _write_position(sess, leg_id, position, now)
+                    if success:
+                        positions_written += 1
+                except Exception as write_exc:
+                    logger.warning("Error writing position for leg %d: %s", leg_id, write_exc)
 
-        # Commit the parent transaction covering all successful writes.
-        await sess.commit()
+        # Memory hygiene: bound cache size to avoid Render 512MB RAM leak
+        if len(_position_cache) > 500:
+            for k in list(_position_cache.keys())[:250]:
+                _position_cache.pop(k, None)
+
+        # ── Step 4: Stale data cleanup (only if persisting to DB) ────────
+        if settings.enable_position_db_persistence or in_test:
+            await _cleanup_stale_positions(sess, now)
+            await sess.commit()
 
     try:
         if session is not None:

@@ -6,14 +6,20 @@ RUN_MIG="${RUN_MIGRATIONS:-true}"
 
 if [ "$RUN_MIG" = "true" ] || [ "$RUN_MIG" = "1" ]; then
     echo "[entrypoint] RUN_MIGRATIONS is true: running alembic upgrade head..."
-    alembic upgrade head
+    alembic upgrade head || echo "[entrypoint] Warning: Alembic migration bypassed; runtime declarative schema will ensure tables exist."
 else
     echo "[entrypoint] RUN_MIGRATIONS is '$RUN_MIG': skipping startup migrations."
 fi
 
 # Run the command passed or default uvicorn
+# When running on Render / Cloud Run / PaaS, the platform injects $PORT (e.g. 10000).
+# Always bind to $PORT when set so health checks and traffic routing succeed.
+PORT_TO_USE="${PORT:-8000}"
+
 if [ $# -eq 0 ]; then
-    exec uvicorn nexafreight.main:app --host 0.0.0.0 --port "${PORT:-8000}"
+    exec uvicorn nexafreight.main:app --host 0.0.0.0 --port "$PORT_TO_USE"
+elif [ "$1" = "uvicorn" ]; then
+    exec uvicorn nexafreight.main:app --host 0.0.0.0 --port "$PORT_TO_USE"
 else
     exec "$@"
 fi

@@ -35,6 +35,7 @@ import type {
   DelayPrediction,
   EtaPrediction,
   DemandForecastResponse,
+  PositionOut,
 } from './types'
 
 // ─── Base URL ─────────────────────────────────────────────────────────────────
@@ -43,13 +44,20 @@ const isBrowser = typeof window !== 'undefined'
 const isDev = process.env.NODE_ENV === 'development'
 const devDirectOptIn = isDev && process.env.NEXT_PUBLIC_USE_DIRECT_BACKEND === 'true'
 
-export const BASE_URL = (
+const rawBaseUrl = (
   devDirectOptIn
     ? (process.env.NEXT_PUBLIC_NEXA_API_URL || 'http://localhost:8000')
     : isBrowser
       ? '/api/nexa'
-      : (process.env.NEXA_BACKEND_URL || process.env.BACKEND_URL || process.env.NEXT_PUBLIC_NEXA_API_URL || 'http://127.0.0.1:8000')
-).replace(/\/$/, '') // strip trailing slash
+      : (process.env.NEXA_BACKEND_URL || process.env.BACKEND_URL || (
+          process.env.NODE_ENV === 'production'
+            ? (process.env.NEXT_PUBLIC_NEXA_API_URL && !process.env.NEXT_PUBLIC_NEXA_API_URL.includes('localhost') && !process.env.NEXT_PUBLIC_NEXA_API_URL.includes('127.0.0.1')
+                ? process.env.NEXT_PUBLIC_NEXA_API_URL
+                : 'https://nexafreight-backend.onrender.com')
+            : (process.env.NEXT_PUBLIC_NEXA_API_URL || 'http://127.0.0.1:8000')
+        ))
+)
+export const BASE_URL = rawBaseUrl.replace(/^[\"\']|[\"\']$/g, '').trim().replace(/\/$/, '')
 
 /**
  * Resolves an API path against BASE_URL.
@@ -343,6 +351,15 @@ export async function getAllRoutes(): Promise<RouteFeatureCollection> {
 }
 
 /**
+ * GET /api/map/positions/snapshot
+ *
+ * One-time position snapshot of all currently active moving freight assets.
+ */
+export async function getPositionsSnapshot(): Promise<PositionOut[]> {
+  return apiFetch<PositionOut[]>('/api/map/positions/snapshot')
+}
+
+/**
  * GET /api/map/feed-health
  *
  * Returns health status for all active position feed adapters
@@ -467,6 +484,7 @@ export const nexaClient = {
   getPorts,
   getWarehouses,
   getAllRoutes,
+  getPositionsSnapshot,
   getFeedHealth,
   getDelayPrediction,
   getEtaPrediction,

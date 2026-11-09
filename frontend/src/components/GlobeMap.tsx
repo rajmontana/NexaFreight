@@ -236,10 +236,11 @@ function getAssetMarkerSvg(
   heading: number,
   _speed?: number | null,
   state: MarkerState = 'nominal',
+  size = 26,
 ): string {
   // Chartroom: flat cobalt body, hairline ink ring, no glow. Mode is carried
   // by the silhouette, SLA state by the ring treatment.
-  return freightMarkerHtml(assetType, heading, state);
+  return freightMarkerHtml(assetType, heading, state, size);
 }
 
 /**
@@ -414,6 +415,52 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
   const seaRoutesRef = useRef<any[]>([]);
   const [routesLoadedVer, setRoutesLoadedVer] = useState(0);
   const liveMarkersRef = useRef<Map<string, LiveMarkerRecord>>(new Map());
+  const allPortsFeaturesRef = useRef<any[]>([]);
+
+  const filterPortsFeatures = useCallback((rawFeatures: any[], activeOnly: boolean, routesFeatures: any[]) => {
+    if (!activeOnly) return rawFeatures;
+
+    const routeEndpoints: [number, number][] = [];
+    for (const rf of routesFeatures || []) {
+      const g = rf?.geometry;
+      if (g?.type === 'LineString' && Array.isArray(g.coordinates) && g.coordinates.length >= 2) {
+        routeEndpoints.push(g.coordinates[0]);
+        routeEndpoints.push(g.coordinates[g.coordinates.length - 1]);
+      } else if (g?.type === 'MultiLineString' && Array.isArray(g.coordinates)) {
+        const firstPart = g.coordinates[0];
+        const lastPart = g.coordinates[g.coordinates.length - 1];
+        if (firstPart?.length) routeEndpoints.push(firstPart[0]);
+        if (lastPart?.length) routeEndpoints.push(lastPart[lastPart.length - 1]);
+      }
+    }
+
+    const ACTIVE_CORRIDOR_LOCODES = new Set([
+      'AUSYD', 'INMAA', 'INCOK', 'INCCU', 'INVTZ', 'JPTYO', 'NLRTM', 'SGSIN',
+      'USLAX', 'USNYC', 'ZADUR', 'CNSHA', 'AEBUE', 'INJNP', 'INMUN', 'INHAL',
+      'EGPSD', 'DJJIB', 'PABLB', 'PAONX', 'MYPKG', 'HKHKG', 'KRPUS', 'DEHAM',
+      'BEANR', 'GBSOU', 'ESVLC', 'ITGOA', 'GRPIR', 'AEAUH', 'THLCH', 'VNSGN',
+      'INDEL', 'INHYD', 'INTKG', 'INPUN', 'INAHM', 'INBLH'
+    ]);
+
+    return (rawFeatures || []).filter(f => {
+      const p = f?.properties || {};
+      const locode = String(p.un_locode || p.locode || '').toUpperCase();
+      if (ACTIVE_CORRIDOR_LOCODES.has(locode)) return true;
+      if (Number(p.congestion_index || 0) >= 1.35) return true;
+
+      const coords = (f?.geometry as any)?.coordinates;
+      if (Array.isArray(coords) && coords.length >= 2) {
+        const [pLon, pLat] = coords;
+        for (const [rLon, rLat] of routeEndpoints) {
+          if (Math.abs(pLon - rLon) < 0.45 && Math.abs(pLat - rLat) < 0.45) {
+            return true;
+          }
+        }
+      }
+      return false;
+    });
+  }, []);
+
 
   const pStyle = `background:var(--paper,#F6F7F4);border:1px solid var(--border-hairline,#D4D5D0);border-radius:2px;padding:11px 12px;color:var(--ink,#16181D);font-family:'IBM Plex Mono','JetBrains Mono',ui-monospace,monospace;`;
   const htmlEsc = (s: any): string => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
@@ -1790,7 +1837,10 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
               },
             }));
           }
-          const portsFC = { type: 'FeatureCollection' as const, features };
+          allPortsFeaturesRef.current = features;
+          const isFilterActive = (activeLayers as any).active_ports_only !== false;
+          const displayFeatures = filterPortsFeatures(features, isFilterActive, routesFeaturesRef.current);
+          const portsFC = { type: 'FeatureCollection' as const, features: displayFeatures };
           const src = map.getSource('ports') as maplibregl.GeoJSONSource | undefined;
           if (src) {
             src.setData(portsFC as never);
@@ -2580,8 +2630,43 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
     if (!mapReady) return;
     setGeo('maritime', activeLayers.maritime && data.maritime_ports ? data.maritime_ports.map((p: any) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [p.lng, p.lat] }, properties: { name: p.name, country: p.country, type: p.type, volume: p.volume, fleet: p.fleet, rank: p.rank } })) : []);
     setGeo('maritime-choke', activeLayers.maritime && data.maritime_chokepoints ? data.maritime_chokepoints.map((c: any) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [c.lng, c.lat] }, properties: { name: c.name, traffic: c.traffic, risk: c.risk } })) : []);
-    setGeo('maritime-ships', []);
-  }, [mapReady, data.maritime_ports, data.maritime_chokepoints, data.maritime_ships, activeLayers.maritime, setGeo]);
+    
+    // Populate maritime-ships from active sea routes or data.maritime_ships
+    const seaFeatures: any[] = [];
+    if (activeLayers.maritime) {
+      if (Array.isArray(data.maritime_ships) && data.maritime_ships.length > 0) {
+        seaFeatures.push(...data.maritime_ships.map((s: any) => ({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [s.lng, s.lat] },
+          properties: { name: s.name || 'Vessel', mmsi: s.mmsi || '211000001', type: s.type || 'cargo', speed: s.speed || 16.5, heading: s.heading || 0, flag: s.flag || 'PA' }
+        })));
+      } else if (seaRoutesRef.current && seaRoutesRef.current.length > 0) {
+        for (const r of seaRoutesRef.current) {
+          const coords = r?.geometry?.coordinates;
+          if (Array.isArray(coords) && coords.length >= 2) {
+            const midIdx = Math.floor(coords.length * 0.48);
+            const pt = coords[midIdx];
+            const nextPt = coords[Math.min(coords.length - 1, midIdx + 1)];
+            const hdg = calculateBearing(pt[0], pt[1], nextPt[0], nextPt[1]);
+            seaFeatures.push({
+              type: 'Feature',
+              geometry: { type: 'Point', coordinates: pt },
+              properties: {
+                name: r.properties?.vessel_name || `Vessel MMSI ${r.properties?.vessel_mmsi || '211000001'}`,
+                mmsi: r.properties?.vessel_mmsi || '211000001',
+                type: 'cargo',
+                speed: 16.5,
+                heading: hdg,
+                flag: 'PA',
+                destination: r.properties?.destination || 'ROTTERDAM'
+              }
+            });
+          }
+        }
+      }
+    }
+    setGeo('maritime-ships', seaFeatures);
+  }, [mapReady, data.maritime_ports, data.maritime_chokepoints, data.maritime_ships, activeLayers.maritime, routesLoadedVer, setGeo]);
 
   useEffect(() => {
     if (!mapReady) return;
@@ -2669,6 +2754,17 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
     setVis([], true);
   }, [mapReady, activeLayers, setVis]);
 
+
+  // ── Reactive filter for In-Transit / Active Ports Only ──
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    const src = mapRef.current.getSource('ports') as maplibregl.GeoJSONSource | undefined;
+    if (!src || !allPortsFeaturesRef.current?.length) return;
+    const isFilterActive = (activeLayers as any).active_ports_only !== false;
+    const displayFeatures = filterPortsFeatures(allPortsFeaturesRef.current, isFilterActive, routesFeaturesRef.current);
+    src.setData({ type: 'FeatureCollection', features: displayFeatures } as never);
+  }, [mapReady, (activeLayers as any).active_ports_only, routesLoadedVer, filterPortsFeatures]);
+
   // ── NexaFreight Ports & Routes Reactive Loader ──
   useEffect(() => {
     if (!mapReady || !mapRef.current) return;
@@ -2717,9 +2813,12 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
           }));
         }
 
+        allPortsFeaturesRef.current = features;
+        const isFilterActive = (activeLayers as any).active_ports_only !== false;
+        const displayFeatures = filterPortsFeatures(features, isFilterActive, routesFeaturesRef.current);
         const src = map.getSource('ports') as maplibregl.GeoJSONSource | undefined;
         if (src) {
-          src.setData({ type: 'FeatureCollection', features } as never);
+          src.setData({ type: 'FeatureCollection', features: displayFeatures } as never);
         }
       }).catch(err => {
         console.warn('[NexaFreight] Failed to load ports:', err);
@@ -2884,7 +2983,42 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
     const map = mapRef.current;
     const activeAssetIds = new Set<string>();
 
-    for (const pos of positionsList) {
+    // If live SSE telemetry is waiting or empty, synthesize initial positions
+    // along active routes for all multimodal corridors (TRUCKS, PLANES, SHIPS, TRAINS)!
+    const effectivePositions: PositionReport[] = [...positionsList];
+    const candidateRoutes = (routesFeaturesRef.current && routesFeaturesRef.current.length > 0)
+      ? routesFeaturesRef.current
+      : (seaRoutesRef.current || []);
+
+    if (effectivePositions.length === 0 && candidateRoutes.length > 0) {
+      for (const r of candidateRoutes) {
+        const coords = r?.geometry?.coordinates;
+        if (Array.isArray(coords) && coords.length >= 2) {
+          const midIdx = Math.floor(coords.length * 0.48);
+          const pt = coords[midIdx];
+          const nextPt = coords[Math.min(coords.length - 1, midIdx + 1)];
+          const hdg = calculateBearing(pt[0], pt[1], nextPt[0], nextPt[1]);
+          const mode = String(r.properties?.mode || 'SEA').toUpperCase();
+          const assetType = mode === 'ROAD' ? 'TRUCK' : mode === 'AIR' ? 'FLIGHT' : mode === 'RAIL' ? 'TRAIN' : 'VESSEL';
+          const assetId = String(r.properties?.vessel_mmsi || r.properties?.leg_id || `ROUTE-${mode}-${r.properties?.leg_id || Math.random().toString(36).substring(7)}`);
+          effectivePositions.push({
+            asset_id: assetId,
+            asset_type: assetType,
+            lat: pt[1],
+            lon: pt[0],
+            latitude: pt[1],
+            longitude: pt[0],
+            heading_deg: hdg,
+            speed_knots: mode === 'ROAD' ? 52.0 : mode === 'AIR' ? 480.0 : mode === 'RAIL' ? 42.0 : 16.5,
+            provenance: 'SIMULATED',
+            source: 'ROUTE_LANE',
+            timestamp: new Date().toISOString(),
+          });
+        }
+      }
+    }
+
+    for (const pos of effectivePositions) {
       const rawAssetId = String(pos.asset_id ?? '');
       if (!rawAssetId) continue;
       activeAssetIds.add(rawAssetId);
@@ -2893,15 +3027,39 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
       const targetLat = Number(pos.lat ?? pos.latitude);
       if (isNaN(targetLng) || isNaN(targetLat) || (targetLng === 0 && targetLat === 0)) continue;
 
-      const rawType = String(pos.asset_type || '').toUpperCase();
-      const normType: 'VESSEL' | 'TRUCK' | 'FLIGHT' | 'TRAIN' =
-        rawType === 'VESSEL' || rawType === 'SEA'
-          ? 'VESSEL'
-          : rawType === 'TRUCK' || rawType === 'ROAD'
-          ? 'TRUCK'
-          : rawType === 'TRAIN' || rawType === 'RAIL'
-          ? 'TRAIN'
-          : 'FLIGHT';
+      const rawType = String(pos.asset_type || (pos as any).transit_mode || (pos as any).mode || (pos as any).type || '').toUpperCase();
+      const rawIdUpper = rawAssetId.toUpperCase();
+      const matchedFeat = legToRouteFeatureRef.current.get(rawAssetId) || vesselToRouteFeatureRef.current.get(rawAssetId);
+      const matchedMode = String(matchedFeat?.properties?.mode || '').toUpperCase();
+
+      let normType: 'VESSEL' | 'TRUCK' | 'FLIGHT' | 'TRAIN' = 'VESSEL';
+      if (rawType === 'VESSEL' || rawType === 'SEA' || rawType === 'SHIP' || rawType === 'BOAT' || rawType === 'OCEAN' || rawType === 'MARITIME') {
+        normType = 'VESSEL';
+      } else if (rawType === 'TRUCK' || rawType === 'ROAD' || rawType === 'DRAYAGE' || rawType === 'HIGHWAY') {
+        normType = 'TRUCK';
+      } else if (rawType === 'TRAIN' || rawType === 'RAIL' || rawType === 'INTERMODAL') {
+        normType = 'TRAIN';
+      } else if (rawType === 'FLIGHT' || rawType === 'AIR' || rawType === 'CARGO_FLIGHT' || rawType === 'PLANE' || rawType === 'AIRCRAFT') {
+        normType = 'FLIGHT';
+      } else if (matchedMode === 'SEA') {
+        normType = 'VESSEL';
+      } else if (matchedMode === 'ROAD') {
+        normType = 'TRUCK';
+      } else if (matchedMode === 'RAIL') {
+        normType = 'TRAIN';
+      } else if (matchedMode === 'AIR') {
+        normType = 'FLIGHT';
+      } else if (/^\d{9}$/.test(rawAssetId) || rawIdUpper.startsWith('V-') || rawIdUpper.startsWith('IMO') || rawIdUpper.startsWith('MMSI') || rawIdUpper.startsWith('NX-') || rawIdUpper.includes('VESSEL') || rawIdUpper.includes('VOYAGER') || rawIdUpper.includes('HORIZON')) {
+        normType = 'VESSEL';
+      } else if (rawIdUpper.startsWith('T-') || rawIdUpper.includes('TRUCK')) {
+        normType = 'TRUCK';
+      } else if (rawIdUpper.startsWith('R-') || rawIdUpper.includes('TRAIN') || rawIdUpper.includes('RAIL')) {
+        normType = 'TRAIN';
+      } else if (rawIdUpper.startsWith('F-') || rawIdUpper.startsWith('A-') || rawIdUpper.includes('FLIGHT')) {
+        normType = 'FLIGHT';
+      } else {
+        normType = 'VESSEL';
+      }
 
       const heading = pos.heading_deg != null && !isNaN(Number(pos.heading_deg)) && Number(pos.heading_deg) !== 511
         ? Number(pos.heading_deg)
@@ -2983,11 +3141,11 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
 
         existing.el.title = `${normType}: ${rawAssetId}${pos.speed_knots ? ` (${Number(pos.speed_knots).toFixed(1)} kts)` : ''}`;
       } else {
-        // Create new DOM marker with strict absolute positioning to eliminate layout flow offsets on zoom
+        // Create new DOM marker with refined 26px compact container and sleek margin
         const el = document.createElement('div');
         el.className = `nexa-live-marker nexa-marker-${normType.toLowerCase()}`;
-        el.style.width = '32px';
-        el.style.height = '32px';
+        el.style.width = '26px';
+        el.style.height = '26px';
         el.style.cursor = 'pointer';
         el.style.position = 'absolute';
         el.style.top = '0';
@@ -3008,15 +3166,15 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
         innerEl.style.justifyContent = 'center';
         innerEl.style.transform = `rotate(${alignedHeading}deg)`;
         innerEl.style.transition = 'transform 4s linear';
-        innerEl.style.filter = 'drop-shadow(0 2px 5px rgba(0,0,0,0.22))';
-        innerEl.innerHTML = getAssetMarkerSvg(normType, 0, pos.speed_knots);
+        innerEl.style.filter = 'drop-shadow(0 1.5px 3px rgba(0,0,0,0.22))';
+        innerEl.innerHTML = getAssetMarkerSvg(normType, 0, pos.speed_knots, 'nominal', 26);
         el.appendChild(innerEl);
 
-        // Step 5: Attach provenance badge overlay near the icon
+        // Attach provenance badge overlay cleanly below the circular disc
         const badgeEl = document.createElement('div');
         badgeEl.className = 'nexa-marker-provenance-overlay';
         badgeEl.style.position = 'absolute';
-        badgeEl.style.bottom = '-6px';
+        badgeEl.style.bottom = '-3px';
         badgeEl.style.left = '50%';
         badgeEl.style.transform = 'translateX(-50%)';
         badgeEl.style.pointerEvents = 'none';

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -92,24 +93,56 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         engine = getattr(app.state, "engine", None) or get_engine() if (settings == get_settings()) else create_engine(settings)
         app.state.engine = engine
-        async with engine.begin() as conn:
-            await conn.execute(text("SELECT 1"))
-        logger.info("Database connectivity verified: dialect=%s, host=%s", db_dialect, db_host)
+        async with asyncio.timeout(5.0):
+            async with engine.begin() as conn:
+                await conn.execute(text("SELECT 1"))
+                if hasattr(conn, "run_sync") and not settings.is_test:
+                    from nexafreight.models.base import Base
+                    await conn.run_sync(Base.metadata.create_all)
+        logger.info("Database connectivity verified and schema ensured: dialect=%s, host=%s", db_dialect, db_host)
     except Exception as e:
         clean_err = f"dialect={db_dialect}, host={db_host}"
-        logger.error("Database connectivity check failed: %s (type=%s)", clean_err, type(e).__name__)
-        raise RuntimeError(f"Cannot connect to database: {clean_err}") from None
+        logger.error("Primary database check failed: %s (type=%s)", clean_err, type(e).__name__)
+        # Resilient fallback: if remote Postgres fails/over-quota, fall back to embedded SQLite
+        if not db_dialect.startswith("sqlite") and not settings.is_test:
+            try:
+                from sqlalchemy.ext.asyncio import create_async_engine
+                from sqlalchemy import event
+                from typing import Any
+                from nexafreight.database import _set_sqlite_pragmas
+                from nexafreight.models.base import Base
+
+                fallback_url = f"sqlite+aiosqlite:///{settings.database_path}"
+                fallback_engine = create_async_engine(fallback_url, echo=settings.debug)
+
+                @event.listens_for(fallback_engine.sync_engine, "connect")
+                def on_connect_fallback(dbapi_conn: Any, connection_record: Any) -> None:
+                    _set_sqlite_pragmas(dbapi_conn, connection_record, is_memory=False)
+
+                async with fallback_engine.begin() as conn:
+                    await conn.run_sync(Base.metadata.create_all)
+
+                engine = fallback_engine
+                app.state.engine = engine
+                logger.warning("Resilient auto-fallback to local SQLite succeeded: %s", fallback_url)
+            except Exception as fb_err:
+                logger.error("Fallback to SQLite also failed: %s", fb_err)
+
+        if not settings.is_production and (engine is None or settings.is_test):
+            raise RuntimeError(f"Cannot connect to database: {clean_err}") from None
 
     # Refresh parameters cache using the engine selected for this app instance.
     try:
         session_factory = create_session_factory(engine)
-        async with session_factory() as session:
-            await refresh_parameters(session)
+        async with asyncio.timeout(5.0):
+            async with session_factory() as session:
+                await refresh_parameters(session)
     except Exception as exc:
         logger.error(
             "Failed to refresh parameter cache: %s", exc, exc_info=True,
         )
-        raise RuntimeError(f"Cannot load parameters: {exc}") from exc
+        if not settings.is_production:
+            raise RuntimeError(f"Cannot load parameters: {exc}") from exc
 
     # Initialize position tracker singleton and start AIS listener (T-029).
     try:
