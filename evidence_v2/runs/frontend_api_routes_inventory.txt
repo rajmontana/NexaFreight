@@ -1,0 +1,42 @@
+# Date: 2026-11-10T11:35:04.507536+00:00
+# Git Branch: hardening-final
+# Command: inventory frontend /api/* handlers after attack surface reduction
+
+=== ACTIVE & PROTECTED FRONTEND API ROUTES ===
+Route | Status | Auth Guard | Description
+------+--------+------------+------------
+/api/aircraft | RETAINED & PROTECTED | Bearer Token Auth | Proxies live aircraft feed for maritime/aviation tracking; returns 401 without token.
+/api/flight-route | RETAINED & PROTECTED | Bearer Token Auth | Proxies flight route query for aviation lanes; returns 401 without token.
+/api/health | RETAINED | Public Probe | Frontend self-healthcheck probe.
+
+=== PRUNED / DELETED UNUSED PROXIES (26 ROUTES) ===
+The following 26 route directories were verified by grep to have zero references in frontend UI components and have been deleted to minimize attack surface:
+- /api/ai/analyze
+- /api/ai/briefing
+- /api/ai/overview
+- /api/air-quality
+- /api/arcgis
+- /api/astra
+- /api/cloudflare-radar
+- /api/cyber-attacks
+- /api/cyber-threats
+- /api/directions (migrated to internal pure TypeScript lib: frontend/src/lib/directions.ts with all 20 tests preserved)
+- /api/entity/expand
+- /api/flights
+- /api/gdelt
+- /api/geo
+- /api/geosearch (migrated to internal pure TypeScript lib: frontend/src/lib/geosearch.ts with all 13 tests preserved)
+- /api/github-webhook
+- /api/infrastructure
+- /api/live-news
+- /api/maritime
+- /api/news
+- /api/proxy-tiles
+- /api/radar
+- /api/scm-suppliers
+- /api/sdk/ingest
+- /api/sdk/stream
+- /api/sentinel
+- /api/space-weather
+- /api/stats
+- /api/weather

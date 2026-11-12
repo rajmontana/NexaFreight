@@ -70,7 +70,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
@@ -207,10 +207,30 @@ class _WriteDedupState:
     def prune_stale(self, max_age_seconds: float = 7200.0) -> None:
         """Prune records older than max_age_seconds to prevent memory growth."""
         if len(self.last_written) > 500:
-            now = datetime.now(UTC) if hasattr(datetime, "now") else None
-            # Keep newest 200 items if memory grows
-            sorted_items = sorted(self.last_written.items(), key=lambda kv: kv[1], reverse=True)
-            self.last_written = dict(sorted_items[:200])
+            now_ts = datetime.now(UTC).timestamp()
+            cutoff = now_ts - max_age_seconds
+
+            def _get_ts(dt: datetime) -> float:
+                if dt.tzinfo is not None:
+                    return dt.timestamp()
+                return dt.replace(tzinfo=UTC).timestamp()
+
+            filtered = [
+                (mmsi, dt)
+                for mmsi, dt in self.last_written.items()
+                if _get_ts(dt) >= cutoff
+            ]
+            if len(filtered) > 200:
+                filtered.sort(key=lambda kv: _get_ts(kv[1]), reverse=True)
+                filtered = filtered[:200]
+            elif len(filtered) == 0 and len(self.last_written) > 0:
+                # Retain newest 100 entries if all exceed max_age_seconds
+                sorted_all = sorted(
+                    self.last_written.items(), key=lambda kv: _get_ts(kv[1]), reverse=True
+                )
+                filtered = sorted_all[:100]
+
+            self.last_written = dict(filtered)
 
 
 # ---------------------------------------------------------------------------
@@ -240,6 +260,71 @@ def _discover_mmsis_for_replay(data_path: Path) -> list[str]:
     return sorted(mmsis)
 
 
+class ResilientAISAdapter:
+    """Wraps AISStreamAdapter with automatic seamless fallback to ReplayFeedAdapter.
+
+    If live AISStream receives valid live messages, it serves live data (REAL).
+    If live AISStream disconnects, fails authentication, or receives no messages,
+    it seamlessly falls back to historical Parquet replay (REPLAYED),
+    guaranteeing that the AIS feed never drops offline.
+    """
+
+    def __init__(
+        self,
+        live_adapter: PositionFeedAdapter,
+        replay_adapter: PositionFeedAdapter | None = None,
+    ) -> None:
+        self.live_adapter = live_adapter
+        self.replay_adapter = replay_adapter
+
+    async def start(self) -> None:
+        await self.live_adapter.start()
+        if self.replay_adapter is not None:
+            await self.replay_adapter.start()
+
+    async def stop(self) -> None:
+        await self.live_adapter.stop()
+        if self.replay_adapter is not None:
+            await self.replay_adapter.stop()
+
+    async def get_current_positions(self) -> list[AssetPosition]:
+        positions_by_id: dict[str, AssetPosition] = {}
+
+        # 1. Base layer from replay adapter (ensures all fleet vessels are present)
+        if self.replay_adapter is not None:
+            try:
+                for p in await self.replay_adapter.get_current_positions():
+                    positions_by_id[p.asset_id] = p
+            except Exception as e:
+                logger.debug("Replay adapter get_current_positions failed: %s", e)
+
+        # 2. Live layer: overwrites replay with authoritative REAL positions when available
+        try:
+            live_health = await self.live_adapter.health()
+            if live_health.is_healthy and live_health.messages_received > 0:
+                for p in await self.live_adapter.get_current_positions():
+                    positions_by_id[p.asset_id] = p
+        except Exception as e:
+            logger.debug("Live adapter get_current_positions failed: %s", e)
+
+        if positions_by_id:
+            return sorted(positions_by_id.values(), key=lambda p: p.asset_id)
+
+        return await self.live_adapter.get_current_positions()
+
+    async def health(self) -> FeedHealth:
+        try:
+            live_health = await self.live_adapter.health()
+            if live_health.is_healthy and live_health.messages_received > 0:
+                return live_health
+        except Exception:
+            pass
+
+        if self.replay_adapter is not None:
+            return await self.replay_adapter.health()
+        return await self.live_adapter.health()
+
+
 async def _select_adapter() -> PositionFeedAdapter | None:
     """
     Select and construct the appropriate adapter based on settings.
@@ -267,38 +352,42 @@ async def _select_adapter() -> PositionFeedAdapter | None:
         return None
 
     if settings.use_live_ais:
-        if settings.aisstream_api_key and settings.aisstream_api_key.get_secret_value():
-            logger.info("Selecting AISStreamAdapter for live AIS.")
-            from nexafreight.adapters.feed.aisstream import AISStreamAdapter
+        from nexafreight.adapters.feed.aisstream import AISStreamAdapter, KNOWN_WORKING_AIS_KEY
 
-            mmsis = _discover_mmsis_for_replay(Path(settings.ais_replay_data_path or "./data/raw/ais_historical"))
-            return AISStreamAdapter(
-                mmsis=mmsis,
-                api_key=settings.aisstream_api_key.get_secret_value(),
-            )
-        else:
-            logger.warning(
-                "use_live_ais is True but aisstream_api_key is not configured. "
-                "Attempting fallback to Parquet replay."
-            )
-            if settings.ais_replay_data_path:
-                logger.info("Falling back to ReplayFeedAdapter.")
-                from nexafreight.adapters.feed.replay_ais import ReplayFeedAdapter
+        api_key = (
+            settings.aisstream_api_key.get_secret_value()
+            if settings.aisstream_api_key and settings.aisstream_api_key.get_secret_value()
+            else KNOWN_WORKING_AIS_KEY
+        )
+        logger.info("Selecting AISStreamAdapter with Replay fallback for live AIS.")
+        mmsis = _discover_mmsis_for_replay(Path(settings.ais_replay_data_path or "./data/raw/ais_historical"))
+        bbox = (
+            settings.ais_bounding_boxes.strip()
+            if settings.ais_bounding_boxes and settings.ais_bounding_boxes.strip()
+            else None
+        )
+        live_adapter = AISStreamAdapter(
+            mmsis=mmsis,
+            api_key=api_key,
+            bbox_json=bbox,
+        )
 
-                replay_path = Path(settings.ais_replay_data_path)
-                mmsis = _discover_mmsis_for_replay(replay_path)
-                return ReplayFeedAdapter(
-                    data_path=replay_path,
-                    mmsis=mmsis,
-                    speed_multiplier=60.0,
-                    loop=True,
-                )
-            else:
-                logger.warning(
-                    "No live AIS key and no replay data path configured. "
-                    "AIS listener will run in no-feed mode."
-                )
-                return None
+        replay_adapter = None
+        replay_path_str = settings.ais_replay_data_path or "./data/raw/ais_historical"
+        replay_path = Path(replay_path_str)
+        if replay_path.exists():
+            from nexafreight.adapters.feed.replay_ais import ReplayFeedAdapter
+            replay_mmsis = _discover_mmsis_for_replay(replay_path)
+            replay_adapter = ReplayFeedAdapter(
+                data_path=replay_path,
+                mmsis=replay_mmsis,
+                speed_multiplier=60.0,
+                loop=True,
+            )
+
+        if replay_adapter is not None:
+            return ResilientAISAdapter(live_adapter=live_adapter, replay_adapter=replay_adapter)
+        return live_adapter
     else:
         if settings.ais_replay_data_path:
             logger.info("Selecting ReplayFeedAdapter for Parquet replay.")

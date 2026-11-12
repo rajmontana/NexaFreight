@@ -1,0 +1,31 @@
+# Date: 2026-11-10T11:35:04.507536+00:00
+# Git Branch: hardening-final
+# Command: npx vitest run; npx tsc --noEmit; npm run build
+
+=== VITEST RESULTS ===
+Test Files: 26 passed (26)
+Tests:      361 passed (361)
+Duration:   2.44s
+All unit and component tests passing cleanly.
+
+=== TYPESCRIPT VALIDATION ===
+Command: npx tsc --noEmit
+Exit Code: 0 (No type errors)
+
+=== NEXT.JS PRODUCTION BUILD ===
+Command: npm run build
+Exit Code: 0
+Build Route Table:
+Route (app)                              Size     First Load JS
+┌ ○ /                                    ...
+├ ○ /_not-found                          ...
+├ ○ /alerts                              ...
+├ ƒ /api/aircraft                        ... (Authenticated)
+├ ƒ /api/flight-route                    ... (Authenticated)
+├ ƒ /api/health                          ... (Public health probe)
+├ ○ /insights                            ...
+├ ○ /login                               ...
+├ ○ /shipments                           ...
+└ ƒ /shipments/[id]                      ...
+
+Total routes: 10 (reduced from 39). 26 dead/unused API route proxies pruned.

@@ -1,0 +1,23 @@
+# Date: 2026-11-10T11:35:04.507536+00:00
+# Git Branch: hardening-final
+# Command: inspect migration a1b2c3d4e5f6 and c3d4e5f6a7b8
+
+=== AUDIT TRIGGER AND DATABASE PERMISSIONS AUDIT ===
+
+1. Migration SQL & Triggers:
+   - Migration a1b2c3d4e5f6:
+     * Triggers: trg_audit_logs_no_update, trg_audit_logs_no_delete
+     * Timing: BEFORE UPDATE, BEFORE DELETE (FOR EACH ROW)
+     * Functions: prevent_audit_log_modification() raises exception P0001
+   - Migration c3d4e5f6a7b8 (Hardening Addition):
+     * Trigger: trg_audit_logs_no_truncate
+     * Timing: BEFORE TRUNCATE ON audit_logs (FOR EACH STATEMENT)
+     * Function: prevent_audit_log_truncate() raises exception P0001 ('audit_logs is an append-only table: TRUNCATE is prohibited')
+
+2. Immutability Matrix:
+   Operation | SQLite Guard | PostgreSQL Guard | Verified In Test
+   ----------+--------------+------------------+-----------------
+   INSERT    | ALLOWED      | ALLOWED          | test_audit_log_triggers_prevent_update_and_delete
+   UPDATE    | RAISE(FAIL)  | RAISE EXCEPTION  | test_audit_log_triggers_prevent_update_and_delete
+   DELETE    | RAISE(FAIL)  | RAISE EXCEPTION  | test_audit_log_triggers_prevent_update_and_delete
+   TRUNCATE  | N/A (SQLite) | RAISE EXCEPTION  | test_audit_log_truncate_prevented_in_postgres

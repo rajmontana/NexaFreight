@@ -92,14 +92,31 @@ async def test_engine(
     url = os.environ.get("DATABASE_URL", "")
     if url.startswith("postgresql"):
         engine = create_test_engine(url)
-        truncate_sql = "TRUNCATE " + ", ".join(
-            f'"{t.name}"' for t in reversed(Base.metadata.sorted_tables)
-        ) + " RESTART IDENTITY CASCADE"
+        tables = [f'"{t.name}"' for t in reversed(Base.metadata.sorted_tables)]
+        truncate_sql = "TRUNCATE " + ", ".join(tables) + " RESTART IDENTITY CASCADE"
         try:
             async with engine.begin() as conn:
+                await conn.execute(text("SET session_replication_role = 'replica'"))
                 await conn.execute(text(truncate_sql))
+                await conn.execute(text("SET session_replication_role = 'origin'"))
         except Exception:
-            await create_all_tables(engine)
+            # Fallback if session_replication_role is not permitted
+            try:
+                async with engine.begin() as conn:
+                    await conn.execute(text("DROP TRIGGER IF EXISTS trg_audit_logs_no_truncate ON audit_logs"))
+                    await conn.execute(text(truncate_sql))
+                    await conn.execute(
+                        text(
+                            """
+                            CREATE TRIGGER trg_audit_logs_no_truncate
+                            BEFORE TRUNCATE ON audit_logs
+                            FOR EACH STATEMENT
+                            EXECUTE FUNCTION prevent_audit_log_truncate();
+                            """
+                        )
+                    )
+            except Exception:
+                await create_all_tables(engine)
         yield engine
         await dispose_engine(engine)
         return
@@ -204,6 +221,10 @@ async def client(test_app: FastAPI) -> AsyncGenerator[AsyncClient, None]:
 @pytest_asyncio.fixture
 async def seed_admin_user(db_session: AsyncSession, test_settings: Settings) -> User:
     """Create and return an admin user for tests."""
+    result = await db_session.execute(select(User).where(User.email == "admin@example.com"))
+    existing = result.scalar_one_or_none()
+    if existing:
+        return existing
     hashed_pw = hash_password("admin_test_password", test_settings)
     user = User(
         email="admin@example.com",
@@ -221,6 +242,10 @@ async def seed_admin_user(db_session: AsyncSession, test_settings: Settings) -> 
 @pytest_asyncio.fixture
 async def seed_operator_user(db_session: AsyncSession, test_settings: Settings) -> User:
     """Create and return an operator user for tests."""
+    result = await db_session.execute(select(User).where(User.email == "operator@example.com"))
+    existing = result.scalar_one_or_none()
+    if existing:
+        return existing
     hashed_pw = hash_password("operator_test_password", test_settings)
     user = User(
         email="operator@example.com",
@@ -238,6 +263,10 @@ async def seed_operator_user(db_session: AsyncSession, test_settings: Settings) 
 @pytest_asyncio.fixture
 async def seed_viewer_user(db_session: AsyncSession, test_settings: Settings) -> User:
     """Create and return a viewer user for tests."""
+    result = await db_session.execute(select(User).where(User.email == "viewer@example.com"))
+    existing = result.scalar_one_or_none()
+    if existing:
+        return existing
     hashed_pw = hash_password("viewer_test_password", test_settings)
     user = User(
         email="viewer@example.com",

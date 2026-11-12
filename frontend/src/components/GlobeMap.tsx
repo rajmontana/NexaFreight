@@ -2065,8 +2065,11 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
 
         // The transponder only reports a type code (often nothing at all), so
         // resolve the real manufacturer/model and registration out of band.
+        const mapAuthToken = typeof window !== 'undefined' ? (sessionStorage.getItem('nexafreight_token') || '') : '';
+        const mapAuthHeaders: Record<string, string> = mapAuthToken ? { 'Authorization': `Bearer ${mapAuthToken}` } : {};
+
         if (p.icao24) {
-          fetch(`/api/aircraft?icao24=${encodeURIComponent(p.icao24)}`)
+          fetch(`/api/aircraft?icao24=${encodeURIComponent(p.icao24)}`, { headers: mapAuthHeaders })
             .then(r => (r.ok ? r.json() : null))
             .then((d) => {
               const el = document.getElementById(`ac-${p.icao24}`);
@@ -2094,7 +2097,7 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
           lng: String(coords[0]),
           speed: String(p.speed_knots || 0),
         });
-        fetch(`/api/flight-route?${routeParams}`)
+        fetch(`/api/flight-route?${routeParams}`, { headers: mapAuthHeaders })
           .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
           .then(routeData => {
             const el = document.getElementById(routeLoadingId);
@@ -2991,30 +2994,40 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
       : (seaRoutesRef.current || []);
 
     if (effectivePositions.length === 0 && candidateRoutes.length > 0) {
+      const seenCorridors = new Set<string>();
       for (const r of candidateRoutes) {
         const coords = r?.geometry?.coordinates;
-        if (Array.isArray(coords) && coords.length >= 2) {
-          const midIdx = Math.floor(coords.length * 0.48);
-          const pt = coords[midIdx];
-          const nextPt = coords[Math.min(coords.length - 1, midIdx + 1)];
-          const hdg = calculateBearing(pt[0], pt[1], nextPt[0], nextPt[1]);
-          const mode = String(r.properties?.mode || 'SEA').toUpperCase();
-          const assetType = mode === 'ROAD' ? 'TRUCK' : mode === 'AIR' ? 'FLIGHT' : mode === 'RAIL' ? 'TRAIN' : 'VESSEL';
-          const assetId = String(r.properties?.vessel_mmsi || r.properties?.leg_id || `ROUTE-${mode}-${r.properties?.leg_id || Math.random().toString(36).substring(7)}`);
-          effectivePositions.push({
-            asset_id: assetId,
-            asset_type: assetType,
-            lat: pt[1],
-            lon: pt[0],
-            latitude: pt[1],
-            longitude: pt[0],
-            heading_deg: hdg,
-            speed_knots: mode === 'ROAD' ? 52.0 : mode === 'AIR' ? 480.0 : mode === 'RAIL' ? 42.0 : 16.5,
-            provenance: 'SIMULATED',
-            source: 'ROUTE_LANE',
-            timestamp: new Date().toISOString(),
-          });
-        }
+        if (!Array.isArray(coords) || coords.length < 2) continue;
+        const mode = String(r.properties?.mode || 'SEA').toUpperCase();
+
+        // Build corridor signature from endpoints to prevent dozens of overlapping
+        // simulated markers from stacking on identical corridors
+        const startPt = coords[0];
+        const endPt = coords[coords.length - 1];
+        const corridorKey = `${mode}:${Math.round(startPt[0] * 10) / 10},${Math.round(startPt[1] * 10) / 10}->${Math.round(endPt[0] * 10) / 10},${Math.round(endPt[1] * 10) / 10}`;
+        if (seenCorridors.has(corridorKey)) continue;
+        seenCorridors.add(corridorKey);
+
+        const midIdx = Math.floor(coords.length * 0.48);
+        const pt = coords[midIdx];
+        const nextPt = coords[Math.min(coords.length - 1, midIdx + 1)];
+        const hdg = calculateBearing(pt[0], pt[1], nextPt[0], nextPt[1]);
+        const assetType = mode === 'ROAD' ? 'TRUCK' : mode === 'AIR' ? 'FLIGHT' : mode === 'RAIL' ? 'TRAIN' : 'VESSEL';
+        const assetId = String(r.properties?.vessel_mmsi || r.properties?.leg_id || `ROUTE-${mode}-${r.properties?.leg_id || Math.random().toString(36).substring(7)}`);
+        effectivePositions.push({
+          asset_id: assetId,
+          asset_type: assetType,
+          lat: pt[1],
+          lon: pt[0],
+          latitude: pt[1],
+          longitude: pt[0],
+          heading_deg: hdg,
+          speed_knots: mode === 'ROAD' ? 52.0 : mode === 'AIR' ? 480.0 : mode === 'RAIL' ? 42.0 : 16.5,
+          provenance: 'SIMULATED',
+          source: 'ROUTE_LANE',
+          timestamp: new Date().toISOString(),
+        });
+        if (effectivePositions.length >= 24) break;
       }
     }
 
@@ -3101,7 +3114,13 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
         existing.latestPos = pos;
         existing.el.style.display = isVisible ? 'block' : 'none';
         if (existing.badgeEl && pos.provenance) {
-          existing.badgeEl.innerHTML = getProvenanceBadgeHtml(pos.provenance, 'xs');
+          const isSim = pos.provenance === 'SIMULATED' || pos.provenance === 'REPLAYED' || (pos as any).is_fallback;
+          if (isSim) {
+            existing.badgeEl.innerHTML = getProvenanceBadgeHtml(pos.provenance, 'xs');
+            existing.badgeEl.style.display = 'block';
+          } else {
+            existing.badgeEl.style.display = 'none';
+          }
         }
 
         const [startLng, startLat] = existing.currentCoords;
@@ -3170,17 +3189,21 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
         innerEl.innerHTML = getAssetMarkerSvg(normType, 0, pos.speed_knots, 'nominal', 26);
         el.appendChild(innerEl);
 
-        // Attach provenance badge overlay cleanly below the circular disc
+        // Attach provenance badge overlay cleanly below marker when feed is in fallback/simulated
         const badgeEl = document.createElement('div');
         badgeEl.className = 'nexa-marker-provenance-overlay';
         badgeEl.style.position = 'absolute';
-        badgeEl.style.bottom = '-3px';
+        badgeEl.style.bottom = '-4px';
         badgeEl.style.left = '50%';
         badgeEl.style.transform = 'translateX(-50%)';
         badgeEl.style.pointerEvents = 'none';
         badgeEl.style.zIndex = '5';
         badgeEl.style.whiteSpace = 'nowrap';
-        badgeEl.innerHTML = getProvenanceBadgeHtml(pos.provenance, 'xs');
+        const isSimulated = pos.provenance === 'SIMULATED' || pos.provenance === 'REPLAYED' || (pos as any).is_fallback;
+        badgeEl.style.display = isSimulated ? 'block' : 'none';
+        if (isSimulated && pos.provenance) {
+          badgeEl.innerHTML = getProvenanceBadgeHtml(pos.provenance, 'xs');
+        }
         el.appendChild(badgeEl);
 
         const marker = new maplibregl.Marker({
