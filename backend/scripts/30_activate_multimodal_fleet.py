@@ -22,7 +22,10 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import bindparam, create_engine, select, text
+
+ROAD_CORRIDOR_IDS: tuple[int, ...] = (59, 75, 97, 105, 141, 176)
+AIR_CORRIDOR_IDS: tuple[int, ...] = (60, 64, 93, 126, 131, 177)
 
 logger = logging.getLogger("nexafreight.fleet")
 
@@ -693,7 +696,7 @@ def activate(engine=None):
         # Seed rerouting corridor alternatives
         ensure_corridor_alternatives(conn, now)
 
-        # Activate domestic and regional high-resolution RAIL freight corridors (Indian Railways / DFC)
+        # 1. Activate domestic and regional high-resolution RAIL freight corridors (Indian Railways / DFC)
         # 56: Kolkata (INCCU) -> Tughlakabad/Delhi (INTKG) [EDFC trunk, 1291km, 240KB OSM geometry]
         # 104: Kolkata (INCCU) -> Patna Rail Hub (INPTN) [Eastern DFC spur, 469km, 126KB OSM geometry]
         # 138: Ludhiana (INLUD) -> JNPT Mumbai (INJNP) [WDFC trunk, 1360km, 293KB OSM geometry]
@@ -712,15 +715,74 @@ def activate(engine=None):
             """)
         )
 
+        # 2. Activate domestic express highway ROAD freight corridors (Trucks)
+        # 59: Mumbai JNPT (INJNP) -> Pune (INPUN) [106km]
+        # 75: Cochin Port (INCOK) -> Coimbatore (INCBE) [142km]
+        # 97: Mundra Port (INMUN) -> Surat Road Hub (INSUR) [366km]
+        # 105: Patna Rail Hub (INPTN) -> Sahibganj (INSAH) [264km]
+        # 141: Jaipur (INJPR) -> Delhi Hub (INDLH) [235km]
+        # 176: Mumbai (INMUM) -> Ahmedabad (INAHM) [440km]
+        conn.execute(
+            text("""
+            UPDATE legs
+            SET status = 'IN_PROGRESS',
+                planned_departure = :t_start_2h,
+                actual_departure = :t_act_2h,
+                planned_arrival = :t_end_road
+            WHERE id IN :ids
+            """).bindparams(bindparam("ids", expanding=True)),
+            {
+                "t_start_2h": t_start_2h,
+                "t_act_2h": t_act_2h,
+                "t_end_road": t_end_road,
+                "ids": list(ROAD_CORRIDOR_IDS),
+            },
+        )
+
+        # 3. Activate domestic express AIR cargo flights (Planes)
+        # 60: Hyderabad (INHYD) -> Delhi (INDEL) [1265km, flight NX-402]
+        # 64: Delhi (INDEL) -> Mumbai (INBOM) [1137km, flight NX-102]
+        # 93: Mumbai (INBOM) -> Bangalore (INBLR) [834km, flight NX-205]
+        # 126: Delhi (INDEL) -> Kolkata Airport (INCCUA) [1312km, flight NX-304]
+        # 131: Delhi (INDEL) -> Bangalore (INBLR) [1708km, flight NX-508]
+        # 177: Chennai Airport (INMAA2) -> Delhi (INDEL) [1759km, flight NX-601]
+        conn.execute(
+            text("""
+            UPDATE legs
+            SET status = 'IN_PROGRESS',
+                planned_departure = :t_start_2h,
+                actual_departure = :t_act_2h,
+                planned_arrival = :t_end_air,
+                flight_number = CASE
+                    WHEN id = 60 THEN 'NX-402'
+                    WHEN id = 64 THEN 'NX-102'
+                    WHEN id = 93 THEN 'NX-205'
+                    WHEN id = 126 THEN 'NX-304'
+                    WHEN id = 131 THEN 'NX-508'
+                    WHEN id = 177 THEN 'NX-601'
+                    ELSE flight_number
+                END
+            WHERE id IN :ids
+            """).bindparams(bindparam("ids", expanding=True)),
+            {
+                "t_start_2h": t_start_2h,
+                "t_act_2h": t_act_2h,
+                "t_end_air": t_end_air,
+                "ids": list(AIR_CORRIDOR_IDS),
+            },
+        )
+
         # Clean up legacy/overflow legs to ensure only the assigned fleet is active
+        active_corridor_ids = (1, 5, 53, 68, 56, 104, 138, 154, 172, 239) + ROAD_CORRIDOR_IDS + AIR_CORRIDOR_IDS
         conn.execute(
             text("""
             UPDATE legs
             SET status = 'COMPLETED'
             WHERE status = 'IN_PROGRESS'
-              AND (shipment_id NOT LIKE 'glob-%' AND id NOT IN (1, 5, 53, 68, 56, 104, 138, 154, 172, 239))
-              AND transport_mode != 'RAIL'
-            """)
+              AND shipment_id NOT LIKE 'glob-%'
+              AND id NOT IN :ids
+            """).bindparams(bindparam("ids", expanding=True)),
+            {"ids": list(active_corridor_ids)},
         )
 
         # Set parent shipments to IN_TRANSIT for active legs, and DELIVERED for completed ones

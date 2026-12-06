@@ -545,3 +545,19 @@ def _clean_rate_limit_stores_for_all_tests():
     reset_auth_rate_limits()
     reset_copilot_rate_limits()
     reset_stream_ticket_jtis()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_map_settings_and_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    test_settings: Settings,
+) -> Generator[None, None, None]:
+    """Force map.py to use test_settings and clear _active_mmsis_cache around every test."""
+    from nexafreight.api.routes import map as map_routes
+
+    monkeypatch.setattr(map_routes, "get_settings", lambda: test_settings)
+    map_routes._active_mmsis_cache = None
+    map_routes._active_mmsis_cached_at = 0.0
+    yield
+    map_routes._active_mmsis_cache = None
+    map_routes._active_mmsis_cached_at = 0.0
