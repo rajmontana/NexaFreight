@@ -63,8 +63,8 @@ Emissions factors use GLEC default intensity factors (basis not independently ve
 | :--- | :--- | :--- |
 | **AIR** | **602.0** | Air freight, long-haul twin-aisle |
 | **ROAD** | **62.0** | Heavy articulated truck (>32t), ambient |
-| **RAIL** | **22.0** | Continental electric/diesel mixed freight |
-| **SEA** | **16.1** | Container ship, 8,000-14,999 TEU |
+| **RAIL** | **28.0** | Electric and diesel mixed freight train average |
+| **SEA** | **8.0** | Deep-sea container shipping |
 
 ---
 
@@ -72,8 +72,8 @@ Emissions factors use GLEC default intensity factors (basis not independently ve
 
 | Suite / Check | Passing | Failing / xfail | Notes |
 | :--- | :--- | :--- | :--- |
-| **Backend Pytest** | **885 passed** | **5 xfailed** | 5 Pareto frontier benchmarks (ALG-01), 0 failures |
+| **Backend Pytest** | **884 passed** | **5 xfailed** | 5 Pareto frontier benchmarks (ALG-01), 0 failures |
 | **Backend Postgres Integration** | **179 passed** | **0 failed** | Full integration suite on PostgreSQL 16 |
-| **Frontend Vitest** | **352 passed** | **0 failed** | Security, SSE tickets, UI, and logic unit tests |
+| **Frontend Vitest** | **219 passed** | **0 failed** | Security, SSE tickets, UI, and logic unit tests (18 files) |
 | **Frontend Build** | **40 routes compiled** | **0 errors** | Static pages & API proxies verified |
 | **Alembic Heads** | **1 head** | `a1b2c3d4e5f6` | Migration chain verified on SQLite & PG |

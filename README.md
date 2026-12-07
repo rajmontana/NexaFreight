@@ -3,7 +3,7 @@
 
 [![Live Control Tower](https://img.shields.io/badge/Production-Live%20Control%20Tower-00C853?style=for-the-badge&logo=vercel&logoColor=white)](https://nexafreight.vercel.app/)
 [![GitHub Repository](https://img.shields.io/badge/GitHub-Repository-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/rajmontana/NexaFreight)
-[![Quality Gate](https://img.shields.io/badge/Automated%20Tests-1%2C252%20Passed%20(100%25)-brightgreen?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/rajmontana/NexaFreight)
+[![Quality Gate](https://img.shields.io/badge/Automated%20Tests-1%2C103%20Passed%20(100%25)-brightgreen?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/rajmontana/NexaFreight)
 [![Backend Engine](https://img.shields.io/badge/Backend-FastAPI%20%7C%20AnyIO-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Frontend UI](https://img.shields.io/badge/Frontend-Next.js%2016.4%20%7C%20React%2019-black?style=for-the-badge&logo=next.js&logoColor=white)](https://nextjs.org/)
 [![Database](https://img.shields.io/badge/Database-PostgreSQL%2016%20%7C%20Neon-336791?style=for-the-badge&logo=postgresql&logoColor=white)](https://neon.tech/)
@@ -25,7 +25,7 @@ This project represents the **Major Capstone Engineering Project & Systems Audit
 - **Public Source Code Repository:** [`https://github.com/rajmontana/NexaFreight`](https://github.com/rajmontana/NexaFreight)
 - **Production Cloud Deployment:** [`https://nexafreight.vercel.app/`](https://nexafreight.vercel.app/)
 - **Active Working Branches:** `main` / `hardening-final` (Verified Commit: `2e05a2b` / `a9477f1`)
-- **Automated Verification Matrix:** **1,252 Total Passing Tests** (891 Backend Pytest + 361 Frontend Vitest + Docker Non-Root UID 10001 + Gitleaks Secret Clean)
+- **Automated Verification Matrix:** **1,103 Total Passing Tests** (884 Backend Pytest + 219 Frontend Vitest + Docker Non-Root UID 10001 + Gitleaks Secret Clean)
 
 ---
 
@@ -42,8 +42,7 @@ This project represents the **Major Capstone Engineering Project & Systems Audit
 9. [Systems Security, Governance & Ledger Immutability](#-systems-security-governance--ledger-immutability)
 10. [Automated Quality Gates & Test Suite Inventory](#-automated-quality-gates--test-suite-inventory)
 11. [Quick Start & Companion Deployment Guide](#-quick-start--companion-deployment-guide)
-12. [Academic Research Papers & Publications](#-academic-research-papers--publications)
-13. [License & Citation](#-license--citation)
+12. [License & Citation](#-license--citation)
 
 ---
 
@@ -76,7 +75,7 @@ NexaFreight enforces a continuous, closed-loop cyber-physical architecture acros
               │
               ▼
   [ PHASE 2: State Estimation & Resilient Fallback ]
-    ├── Redis 7 Sliding-Window Ring Buffer (30-min vessel cache)
+    ├── In-Memory Sliding-Window Ring Buffer (30-min vessel cache)
     ├── Great-Circle Spherical Geodesic Dead-Reckoning (Eq. 5.1 - 5.3)
     └── Explicit Provenance Tagging: REAL | REPLAYED | SIMULATED | DERIVED
               │
@@ -112,7 +111,7 @@ NexaFreight is architected under the **C4 Software Architecture Model**, strictl
 └────────────────────────────────────────────────────────────────────────────────────────┘
 
   TIER 1: PRESENTATION & TACTICAL GLOBE (Next.js 16.4 · React 19 · TypeScript · Tailwind)
-    ├── Interactive Tactical Globe (MapLibre GL & Leaflet HTML5 Canvas Quadtree Rasterizer)
+    ├── Interactive Tactical Globe (MapLibre GL & HTML5 Canvas Quadtree Rasterizer)
     ├── 60 FPS Sustained Rendering across 2,740 concurrent maritime & highway entities
     ├── Single-Use Ephemeral Stream Tickets for Server-Sent Events (SSE) (ADR-02)
     └── Same-Origin Reverse Proxy at /api/nexa/* shielding internal backend (ADR-01)
@@ -133,13 +132,13 @@ NexaFreight is architected under the **C4 Software Architecture Model**, strictl
     ├── Demand Forecasting: StatsForecast AutoETS 13-week holdout pipeline
     └── AI Copilot Cascade: Tri-tier routing: Regex/SQL (0.2ms) -> Groq 70B -> Gemini 2.5
                                       │
-                     SQLAlchemy 2.0 AsyncPG / Redis Protocol
+                     SQLAlchemy 2.0 AsyncPG
                                       ▼
   TIER 4: PERSISTENCE, CACHE & CRYPTOGRAPHIC LEDGER
     ├── Neon Serverless PostgreSQL 16: Relational schema, composite spatial B-Tree indexes
     ├── Dual Database Triggers: BEFORE TRUNCATE (ERRCODE P0001) + Row-level modification lock
     ├── Cryptographic Hash Chaining: Linear SHA-256 chain H_i = SHA256(H_{i-1} || payload)
-    └── Redis 7 Transient Cache: Sliding-window ring buffer & Pub/Sub geofence alert bus
+    └── In-Memory Transient Caches: Sliding-window ring buffer & graph/telemetry caches
 ```
 
 ### Architectural Decision Records (ADRs)
@@ -163,7 +162,7 @@ To maintain uninterrupted situational awareness without falsifying sensor veraci
 ```
 [ STAGE 1: LIVE STREAM ]  ──(Socket Drop)──>  [ STAGE 2: RING BUFFER REPLAY ]
    Provenance: REAL                              Provenance: REPLAYED
-   (AISStream / ADS-B)                           (Redis 7, last 1,000 coords)
+   (AISStream / ADS-B)                           (In-Memory Cache, last 1,000 coords)
            │                                                   │
            └──────────────(Timeout > 120s)─────────────────────┘
                                    │
@@ -353,13 +352,13 @@ The NexaFreight test harness is architected under a multi-tier testing pyramid b
 ========================================================================================
 Test Suite & Quality Gate            Toolchain Engine         Verified Count & Outcome
 ========================================================================================
-Backend Unit & Security Suite        Pytest 8.3 / AsyncIO     891 passed, 5 xfail, 0 failed
-Frontend Component & Hook Suite      Vitest 3.2 / React 19    361 passed across 26 test files
+Backend Unit & Security Suite        Pytest 8.3 / AsyncIO     884 passed, 5 xfail, 0 failed
+Frontend Component & Hook Suite      Vitest 2.1 / React 19    219 passed across 18 test files
 PostgreSQL 16 Service Container      GitHub Actions Suite     240+ integration tests green
 Container Privilege Isolation        CIS Docker 4.1           UID 10001 (system user)
 Secret Scanner Gate                  Gitleaks 8.18            Zero un-allowlisted credentials
 ========================================================================================
-TOTAL AUTOMATED TEST VERIFICATIONS   1,252 Tests Verified     100% Pass Rate (0 Failures)
+TOTAL AUTOMATED TEST VERIFICATIONS   1,103 Tests Verified     100% Pass Rate (0 Failures)
 ========================================================================================
 ```
 
@@ -391,38 +390,21 @@ alembic upgrade head
 
 # 4. Bootstrap Default Users & Seed Fleet
 python scripts/seed_user.py
-python scripts/seed_demo_data.py
+python scripts/20_build_demo_world.py
 
 # 5. Run Backend Automated Test Suite
-pytest -q  # Confirms 891 passed, 5 xfailed
+pytest -q  # Confirms 884 passed, 5 xfailed
 
 # 6. Setup and Start Frontend
 cd ../frontend
 npm install
-npm test -- --run  # Confirms 361 passed
+npm test -- --run  # Confirms 219 passed
 npm run dev        # Starts dashboard at http://localhost:3000
 
-# 7. Start Backend Server
-cd ../backend
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+# 7. Start Backend Server (from repo root)
+cd ..
+uvicorn nexafreight.main:app --app-dir backend/src --host 0.0.0.0 --port 8000 --reload
 ```
-
----
-
-## 📄 Academic Research Papers & Publications
-
-The theoretical algorithms, mathematical graph formulations, and empirical findings of this project are documented across three formal academic publications:
-
-1. **Master Systems Engineering & Audit Report:**
-   * *NexaFreight Control Tower: Multi-Modal Logistics Intelligence Platform — Comprehensive Systems Architecture, Operations Research, Machine Learning Governance, and Technical Security Audit* (51 Pages, 28 Tables, 14 Equations).
-   * Location: [`Final_Submission_IOT/Detailed_Project_Report_NexaFreight.pdf`](Final_Submission_IOT/Detailed_Project_Report_NexaFreight.pdf)
-2. **Academic Conference Research Paper:**
-   * *An Experimental Evaluation of Exact Multiobjective Shortest-Path Algorithms for Scheduled Multimodal Freight Networks* (20 Pages, 6 Tables, 7 Figures, 13 References).
-   * Focus: Controlled experimental comparison of Martins (1984), MDA (2021), and T-MDA (2023) across 90 instances (1,890 timed solver trials).
-   * Location: [`Final_Submission_IOT/Conference_Paper_NexaFreight.pdf`](Final_Submission_IOT/Conference_Paper_NexaFreight.pdf)
-3. **Executive Defense Presentation & Slide Deck:**
-   * *NexaFreight: Autonomous Multimodal Logistics Control Tower — Transforming Reactive Global Supply Chains* (24 Slides, 16:9 Executive Deck).
-   * Location: [`Final_Submission_IOT/Final_Presentation_NexaFreight.pptx`](Final_Submission_IOT/Final_Presentation_NexaFreight.pptx)
 
 ---
 

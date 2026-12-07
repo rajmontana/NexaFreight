@@ -3,7 +3,7 @@
 
 [![Live Control Tower](https://img.shields.io/badge/Production-Live%20Control%20Tower-00C853?style=for-the-badge&logo=vercel&logoColor=white)](https://nexafreight.vercel.app/)
 [![GitHub Repository](https://img.shields.io/badge/GitHub-Repository-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/rajmontana/NexaFreight)
-[![Quality Gate](https://img.shields.io/badge/Automated%20Tests-1%2C252%20Passed%20(100%25)-brightgreen?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/rajmontana/NexaFreight)
+[![Quality Gate](https://img.shields.io/badge/Automated%20Tests-1%2C103%20Passed%20(100%25)-brightgreen?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/rajmontana/NexaFreight)
 [![Backend Engine](https://img.shields.io/badge/Backend-FastAPI%20%7C%20AnyIO-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Frontend UI](https://img.shields.io/badge/Frontend-Next.js%2016.4%20%7C%20React%2019-black?style=for-the-badge&logo=next.js&logoColor=white)](https://nextjs.org/)
 [![Database](https://img.shields.io/badge/Database-PostgreSQL%2016%20%7C%20Neon-336791?style=for-the-badge&logo=postgresql&logoColor=white)](https://neon.tech/)
@@ -20,13 +20,13 @@ This document establishes the **unified, non-repudiable engineering runbook** fo
 - **Faculty Guide & Supervisor:** **Er. Mandeep Dhanda**, *Assistant Professor, Department of Mechanical Engineering (MED), MNNIT Allahabad*  
 - **Project Engineering Team (Group 1):**
   - **Raj Kumar Merugu (Lead Systems Architect):** *ML/OR Architecture, Quantile Regressors, Multimodal Solvers, UI/UX Design, DevOps & GitHub CI/CD Lead (482 tests)*
-  - **Shanmukh Dhyaneshwar Peela (Full-Stack Engineering Lead):** *Next.js 16.4 App Router, Leaflet Canvas Quadtree (60 FPS), FastAPI Core, REST APIs (361 tests)*
-  - **R Rahul (Data Engineering & Telemetry Lead):** *AIS VHF ITU-R M.1371-5 Decoder, RTCA DO-260B ADS-B, 4-Stage Fallback, Redis Ring Buffer (248 tests)*
+  - **Shanmukh Dhyaneshwar Peela (Full-Stack Engineering Lead):** *Next.js 16.4 App Router, MapLibre GL Canvas Quadtree (60 FPS), FastAPI Core, REST APIs (219 frontend tests)*
+  - **R Rahul (Data Engineering & Telemetry Lead):** *AIS VHF ITU-R M.1371-5 Decoder, RTCA DO-260B ADS-B, 4-Stage Fallback, In-Memory Ring Buffer (248 tests)*
   - **Sanat Kumar Maurya (Systems Auditor & Project Manager):** *Technical Systems Audit (22 findings closed), WORM Immutability Triggers (P0001), ADRs (161 tests)*
 - **Public Source Code Repository:** [`https://github.com/rajmontana/NexaFreight`](https://github.com/rajmontana/NexaFreight)
 - **Production Cloud Deployment:** [`https://nexafreight.vercel.app/`](https://nexafreight.vercel.app/)
 - **Audited Working Branches:** `main` / `hardening-final` (Verified Commits: `2e05a2b` / `a9477f1`)
-- **Total Automated Quality Gate:** **1,252 Automated Tests Verified** (891 Backend Pytest + 361 Frontend Vitest + Docker Non-Root UID 10001 + Gitleaks Secret Clean)
+- **Total Automated Quality Gate:** **1,103 Automated Tests Verified** (884 Backend Pytest + 219 Frontend Vitest + Docker Non-Root UID 10001 + Gitleaks Secret Clean)
 
 ---
 
@@ -42,7 +42,7 @@ This document establishes the **unified, non-repudiable engineering runbook** fo
    - [Step 5: Database Migrations & Immutability Trigger Setup](#step-5-database-migrations--immutability-trigger-setup)
    - [Step 6: User Bootstrapping & Operational Fleet Seeding](#step-6-user-bootstrapping--operational-fleet-seeding)
    - [Step 7: Frontend Environment Setup](#step-7-frontend-environment-setup)
-   - [Step 8: Automated Quality Gates Execution (1,252 Tests)](#step-8-automated-quality-gates-execution-1252-tests)
+   - [Step 8: Automated Quality Gates Execution (1,103 Tests)](#step-8-automated-quality-gates-execution-1103-tests)
    - [Step 9: Running Specialized Empirical & Security Drills](#step-9-running-specialized-empirical--security-drills)
    - [Step 10: Starting Local Servers & Interactive Exploration](#step-10-starting-local-servers--interactive-exploration)
    - [Step 11: 6-Step Operational Demonstration ("Golden Path")](#step-11-6-step-operational-demonstration-golden-path)
@@ -55,7 +55,7 @@ This document establishes the **unified, non-repudiable engineering runbook** fo
 5. [PART III: Production Cloud Deployment Blueprint](#5-part-iii-production-cloud-deployment-blueprint)
    - [Cloud Architecture Topology](#cloud-architecture-topology)
    - [Step 1: Neon Serverless PostgreSQL 16 Deployment](#step-1-neon-serverless-postgresql-16-deployment)
-   - [Step 2: Upstash Managed Redis 7 Deployment](#step-2-upstash-managed-redis-7-deployment)
+   - [Step 2: In-Memory Telemetry Cache Architecture](#step-2-in-memory-telemetry-cache-architecture)
    - [Step 3: Render FastAPI Container Deployment](#step-3-render-fastapi-container-deployment)
    - [Step 4: Vercel Edge Frontend Deployment](#step-4-vercel-edge-frontend-deployment)
    - [Step 5: Post-Deployment Smoke Testing & Production Verification](#step-5-post-deployment-smoke-testing--production-verification)
@@ -71,8 +71,8 @@ This runbook is the **definitive, all-in-one technical manual** designed to enab
 
 NexaFreight solves global supply chain opacity, batch EDI latency (4–12h delays inducing dark corridors), and compounding demurrage ($150–$450/day per container) by providing a continuous, closed-loop cyber-physical system:
 - **Heterogeneous IoT Ingestion:** Live maritime AIS VHF transponders, aviation ADS-B Mode S squitters, and highway CAN telematics.
-- **Resilient 4-Stage Fallback:** Live Stream $\rightarrow$ Redis Ring Buffer Replay $\rightarrow$ Spherical Geodesic Dead-Reckoning $\rightarrow$ Static Port Anchor.
-- **High-Performance Tactical Globe:** MapLibre GL and Leaflet HTML5 Canvas with spatial quadtree hit-testing, sustaining **60 FPS** across 2,740 concurrent entities.
+- **Resilient 4-Stage Fallback:** Live Stream $\rightarrow$ In-Memory Ring Buffer Replay $\rightarrow$ Spherical Geodesic Dead-Reckoning $\rightarrow$ Static Port Anchor.
+- **High-Performance Tactical Globe:** MapLibre GL and HTML5 Canvas with spatial quadtree hit-testing, sustaining **60 FPS** across 2,740 concurrent entities.
 - **Operations Research Routing:** Exact Multi-Objective Shortest Path (MOSP) Pareto optimization over directed multigraph $G=(V, E, M)$ balancing freight tariffs, transit duration, progressive demurrage, and GLEC v3.2 carbon emissions.
 - **Predictive Machine Learning:** LightGBM delay risk classifier (Youden's $J$ threshold calibration $\tau^* = 0.5746$, 91.89% accuracy on 96,470 Olist deliveries, 1,000-sample bootstrap target leakage audit); LightGBM Quantile ETA regressor (PAVA monotonic repair); StatsForecast AutoETS demand forecasting (WAPE 32.16%).
 - **AI Operations Copilot Cascade:** Tri-tier execution: Deterministic Regex/SQL (0.2 ms) $\rightarrow$ Groq LPU Llama 3.3 70B (420 ms) $\rightarrow$ Google Gemini Flash $\rightarrow$ Domain Rules.
@@ -149,11 +149,11 @@ NexaFreight/
 │   │   └── services/         # Multimodal Pareto Dijkstra planner, AIS stream, copilot cascade
 │   ├── scripts/              # 35+ Operational scripts, benchmark drills, and database seeders
 │   ├── tests/                # 88 Pytest test files (unit, integration, and security suites)
-│   ├── migrations/           # 17 Linear Alembic database migrations
+│   ├── migrations/           # 18 Alembic migration files (17 revisions + __init__.py)
 │   └── requirements.txt      # Python dependencies
-├── frontend/                 # Next.js 16.4 App Router, React 19, MapLibre & Canvas Globe
+├── frontend/                 # Next.js 16.4 App Router, React 19, MapLibre GL & Canvas Globe
 │   ├── src/app/              # Next.js pages: /, /alerts, /shipments, /insights, /login
-│   ├── src/components/       # GlobeMap.tsx (Leaflet Canvas Quadtree), DisruptionDesk, etc.
+│   ├── src/components/       # GlobeMap.tsx (MapLibre GL + Canvas Quadtree), DisruptionDesk, etc.
 │   ├── src/lib/              # TypeScript API clients, GLEC calculations, and error handlers
 │   └── package.json          # Node.js dependencies & scripts
 ├── docker/                   # Hardened non-root Dockerfiles (UID 10001) & entrypoint scripts
@@ -243,7 +243,7 @@ VESSEL_DELAY_THRESHOLD_PCT=0.10
 
 ### Step 5: Database Migrations & Immutability Trigger Setup
 
-Apply all 17 linear database migrations up to head:
+Apply all 18 Alembic migration files up to head:
 
 ```bash
 # Make sure virtualenv is active in backend/
@@ -267,7 +267,7 @@ Initialize user accounts, multimodal ports, shipments, and live vessel positions
 python scripts/seed_user.py
 
 # 2. Seed multimodal shipping nodes, container depots, and transit corridors
-python scripts/seed_demo_data.py
+python scripts/20_build_demo_world.py
 
 # 3. Activate multimodal fleet and generate dead-reckoning position reports
 python scripts/30_activate_multimodal_fleet.py
@@ -303,23 +303,23 @@ NEXT_PUBLIC_USD_INR=95.8
 
 ---
 
-### Step 8: Automated Quality Gates Execution (1,252 Tests)
+### Step 8: Automated Quality Gates Execution (1,103 Tests)
 
 Execute the complete multi-tier automated test suite:
 
-#### 1. Backend Pytest Suite (891 Passed, 5 Xfailed):
+#### 1. Backend Pytest Suite (884 Passed, 5 Xfailed):
 ```bash
 # In backend/ terminal:
 pytest -v --tb=short
 ```
-*Pass Criteria:* 891 passed, 5 xfailed (known limitation ALG-01: branch-and-bound heuristic pruning), 0 failed. Runtime: ~14 seconds.
+*Pass Criteria:* 884 passed, 5 xfailed (known limitation ALG-01: branch-and-bound heuristic pruning), 0 failed. Runtime: ~115 seconds.
 
-#### 2. Frontend Vitest Suite (361 Passed):
+#### 2. Frontend Vitest Suite (219 Passed):
 ```bash
 # In frontend/ terminal:
 npm test -- --run
 ```
-*Pass Criteria:* 361 tests passed across 26 test files, 0 failed.
+*Pass Criteria:* 219 tests passed across 18 test files, 0 failed.
 
 #### 3. TypeScript Typecheck & Production Build Verification:
 ```bash
@@ -340,27 +340,20 @@ npm run build
 python scripts/24_red_sea_drill.py
 # Verified: [PASS] across Nhava Sheva (1.710x), Mundra (1.744x), and Singapore (1.244x) to Rotterdam
 
-# 2. 1,000-Iteration Bootstrap Target Leakage Audit
-python scripts/20_bootstrap_roc_ci.py
-# Verified: Delta ROC-AUC 95% CI [-0.0075, +0.0044] crossing zero
+# 2. Delay Risk Benchmark & Ablation Audit
+python scripts/29_benchmark_delay_risk.py
 
-# 3. Quantile ETA Monotonic Repair & Pinball Loss Verification
-python scripts/23_verify_quantile_monotonicity.py
-# Verified: 100% Monotonic non-crossing; empirical coverage [9.66%, 51.77%, 83.66%]
-
-# 4. Database Immutability Statement Trigger Verification
-python scripts/verify_audit_trigger.py
-# Verified: TRUNCATE operation aborted with PostgreSQL error P0001
+# 3. Model Diagnostics & Quantile Verification
+python scripts/13_model_diagnostics.py
 ```
 
 ---
 
 ### Step 10: Starting Local Servers & Interactive Exploration
 
-#### Terminal 1 (FastAPI Backend Service):
+#### Terminal 1 (FastAPI Backend Service, from repo root):
 ```bash
-cd backend
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn nexafreight.main:app --app-dir backend/src --host 0.0.0.0 --port 8000 --reload
 ```
 - API Base URL: `http://localhost:8000`
 - Interactive Swagger UI: `http://localhost:8000/docs`
@@ -467,10 +460,10 @@ python scripts/verify_tmda_numerical_stability.py
     └── Health Probes: /healthz, /readyz
            │                          │
            ▼                          ▼
-  [ Neon Serverless PostgreSQL 16 ]  [ Upstash Redis 7 ]
-    ├── Pooled Connection String       ├── TLS (rediss://) Connection
-    ├── 17 Alembic Migrations          ├── Sliding-Window Ring Buffer
-    └── WORM Statement Trigger P0001   └── Real-time Telemetry Cache
+  [ Neon Serverless PostgreSQL 16 ]  [ In-Memory Telemetry Cache ]
+    ├── Pooled Connection String       ├── Bounded Ring Buffer
+    ├── 18 Alembic Migration Files     ├── Graph & Route Caches
+    └── WORM Statement Trigger P0001   └── Zero External Cache Dependency
 ```
 
 ---
@@ -494,14 +487,9 @@ python scripts/verify_tmda_numerical_stability.py
 
 ---
 
-### Step 2: Upstash Managed Redis 7 Deployment
+### Step 2: In-Memory Telemetry Cache Architecture
 
-1. Create a database at [`https://upstash.com`](https://upstash.com) (Region: Singapore).
-2. Set eviction policy to `volatile-lru`.
-3. Copy the Python connection string with TLS:
-   ```
-   rediss://default:[password]@[endpoint].upstash.io:6379
-   ```
+NexaFreight uses bounded in-memory ring buffers and caches in the backend process for telemetry replay and graph routing, requiring no external Redis server.
 
 ---
 
@@ -518,7 +506,6 @@ python scripts/verify_tmda_numerical_stability.py
    - **Health Check Path:** `/healthz`
 3. Configure Environment Variables:
    - `DATABASE_URL`: `postgresql+asyncpg://...` (Neon pooled URI)
-   - `REDIS_URL`: `rediss://...` (Upstash URI)
    - `JWT_SECRET`: Click *Generate* (32+ bytes)
    - `ENVIRONMENT`: `production`
    - `RUN_MIGRATIONS`: `false`
@@ -600,7 +587,7 @@ curl -I "https://nexafreight-backend.onrender.com/api/map/positions/stream?ticke
 - **Solution:** Public endpoints enforce SlowAPI rate limiting (`@limiter.limit("10/minute")`). Wait 60 seconds or authenticate using an `ADMIN` token.
 
 ### Q4: "Map markers drop frame rates on older hardware"
-- **Solution:** Ensure Leaflet Canvas quadtree rendering is active in `GlobeMap.tsx` (`L.canvas({ padding: 0.5 })`). Do not switch to standard SVG markers.
+- **Solution:** Ensure MapLibre GL and HTML5 Canvas quadtree rendering is active in `GlobeMap.tsx`. Do not switch to standard DOM/SVG markers.
 
 ---
 
