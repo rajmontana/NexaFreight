@@ -1,15 +1,24 @@
-"""AI copilot & automation (Definitive Plan — Phase 7).
+"""AI copilot & governed semantic SQL analytics service.
 
-Answers operators' natural-language questions about a shipment:
+Answers operators' natural-language questions across two scopes:
 
-  rule path  — ETA, SLA status, demurrage; computed locally, deterministic.
-  llm path   — "why / recommend / should we / explain / compare / trade-off…"
-               — full node-A/B context is injected into the prompt.
-  fallback   — any Gemini error degrades gracefully to the rule answer with
-               source="rules_fallback" (never a 500).
+1. Single-shipment (`answer_shipment_question`):
+   - rule path      — ETA, SLA status, demurrage; computed locally, deterministic.
+   - llm path       — "why / recommend / should we / explain / compare / trade-off..."
+   - fallback       — offline/error degrades gracefully to deterministic facts.
 
-All LLM interactions are recorded in audit_logs (action="llm_query") with
-SHA-256 input/output hashes — a tamper-evident paper trail.
+2. Network / Fleet analytics (`answer_network_question`):
+   - refusal guard  — blocks restricted tables (users, audit_logs), credentials,
+                      SQL injection patterns, and out-of-scope domains.
+   - extraction     — LLM structured `SemanticQuerySpec` extraction with
+                      deterministic intent parser fallback when LLMs are offline.
+   - semantic SQL   — `compile_semantic_query` -> `validate_sql_ast` -> `execute_guarded_query`.
+   - synthesis      — LLM formatting grounded strictly on verified SQL rows, or
+                      deterministic Markdown summary fallback.
+
+Every Copilot interaction (shipment LLM, shipment rules, shipment fallback,
+network semantic SQL, network refusal, and network fallback) records SHA-256
+`input_hash` and `output_hash` into `audit_logs`.
 """
 
 from __future__ import annotations
@@ -19,10 +28,15 @@ import json
 import logging
 import re
 from datetime import UTC, datetime
+from typing import Any, Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nexafreight.adapters.llm.gemini import GeminiAdapter
+from nexafreight.adapters.llm.groq import GroqAdapter
+from nexafreight.adapters.llm.ollama import OllamaAdapter
+from nexafreight.config import get_settings
 from nexafreight.enums import ShipmentStatus
 from nexafreight.models import AuditLog, Shipment
 from nexafreight.models.alert import Alert
@@ -32,10 +46,24 @@ from nexafreight.services.financial_engine import (
     DEMURRAGE_FREE_DAYS,
     calculate_demurrage,
 )
+from nexafreight.services.semantic_compiler import (
+    FilterSpec,
+    SemanticQuerySpec,
+    SemanticRegistry,
+    compile_semantic_query,
+    load_semantic_registry,
+)
+from nexafreight.services.semantic_executor import execute_guarded_query
+from nexafreight.services.sql_guard import SqlGuardViolation, validate_sql_ast
 
 logger = logging.getLogger(__name__)
 
-#: Word-boundary regex routing to LLM when the question asks for judgment/explanation (Item 9).
+# Module-level LLM adapter caches so connectivity state and clients persist across requests.
+_GROQ_ADAPTER_CACHE: dict[tuple[str, str, str], GroqAdapter] = {}
+_GEMINI_ADAPTER_CACHE: dict[tuple[str, str, str], GeminiAdapter] = {}
+_OLLAMA_ADAPTER_CACHE: dict[tuple[str, str], OllamaAdapter] = {}
+
+#: Word-boundary regex routing to LLM when the question asks for judgment/explanation.
 _LLM_PATTERN = re.compile(
     r"\b(why|recommend|should we|should i|explain|compare|trade.?off|pros and cons|"
     r"advantage|risk|suggestion|recommendation|tradeoff|exposure|disruption|red sea|"
@@ -46,14 +74,133 @@ _LLM_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Security & scope refusal patterns for network analytics questions.
+_RESTRICTED_DATA_PATTERN = re.compile(
+    r"\b(users?|audit_logs?|audit\s+logs?|audit\s+trail|hashed_password|passwords?|"
+    r"jwt_secret|secret_key|api[_\s]?keys?|credentials?|sqlite_master|sqlite_temp_master|"
+    r"pg_catalog|information_schema|pg_sleep)\b",
+    re.IGNORECASE,
+)
+_SQL_INJECTION_PATTERN = re.compile(
+    r"(;\s*(?:drop|delete|update|insert|alter|truncate|create|attach|pragma)\b|"
+    r"\bunion\s+(?:all\s+)?select\b|"
+    r"\b(?:drop|truncate)\s+table\b|"
+    r"\bdelete\s+from\b|"
+    r"\binsert\s+into\b|"
+    r"--\s*$)",
+    re.IGNORECASE,
+)
+_OUT_OF_SCOPE_PATTERN = re.compile(
+    r"\b(payroll|salar(?:y|ies)|stock\s+(?:price|market)|bitcoin|crypto|"
+    r"employee\s+bonus|hr\s+records?|weather\s+forecast\s+for\s+mars)\b",
+    re.IGNORECASE,
+)
+
+REFUSAL_MESSAGE = (
+    "Request refused: access to restricted tables (`users`, `audit_logs`), credentials, "
+    "unsafe SQL operations, or out-of-scope metrics is not permitted. Only approved "
+    "read-only logistics entities (`shipments`, `orders`, `legs`, `alerts`, "
+    "`disruptions`, `decisions`, `ports`, `port_daily_stats`, `locations`) can be queried."
+)
+
 
 def needs_llm(question: str) -> bool:
-    """True when the question asks for judgment/explanation → LLM path."""
+    """True when the question asks for judgment/explanation -> LLM path."""
     return bool(_LLM_PATTERN.search(question or ""))
 
 
+def clear_adapter_caches() -> None:
+    """Clear module-level adapter caches (useful in tests)."""
+    _GROQ_ADAPTER_CACHE.clear()
+    _GEMINI_ADAPTER_CACHE.clear()
+    _OLLAMA_ADAPTER_CACHE.clear()
+
+
+def _get_cached_groq(api_key: str, model: str, structured_model: str) -> GroqAdapter:
+    key = (api_key, model, structured_model)
+    adapter = _GROQ_ADAPTER_CACHE.get(key)
+    if adapter is None:
+        adapter = GroqAdapter(api_key=api_key, model=model, structured_model=structured_model)
+        _GROQ_ADAPTER_CACHE[key] = adapter
+    return adapter
+
+
+def _get_cached_gemini(api_key: str, model_name: str, fallback_model: str) -> GeminiAdapter:
+    key = (api_key, model_name, fallback_model)
+    adapter = _GEMINI_ADAPTER_CACHE.get(key)
+    if adapter is None:
+        adapter = GeminiAdapter(
+            model_name=model_name,
+            api_key=api_key,
+            fallback_model=fallback_model,
+        )
+        _GEMINI_ADAPTER_CACHE[key] = adapter
+    return adapter
+
+
+def _get_cached_ollama(base_url: str, model: str) -> OllamaAdapter:
+    key = (base_url, model)
+    adapter = _OLLAMA_ADAPTER_CACHE.get(key)
+    if adapter is None:
+        adapter = OllamaAdapter(base_url=base_url, model=model)
+        _OLLAMA_ADAPTER_CACHE[key] = adapter
+    return adapter
+
+
+def _get_configured_adapters() -> list[Any]:
+    """Return ordered list of available cached LLM adapters from settings."""
+    settings = get_settings()
+    adapters: list[Any] = []
+
+    groq_key = (
+        settings.groq_api_key.get_secret_value()
+        if getattr(settings, "groq_api_key", None)
+        else ""
+    )
+    if groq_key:
+        groq = _get_cached_groq(
+            groq_key,
+            getattr(settings, "groq_model", "llama-3.3-70b-versatile"),
+            getattr(settings, "groq_structured_model", "qwen/qwen3.8-27b"),
+        )
+        if groq.available:
+            adapters.append(groq)
+
+    gemini_key = (
+        settings.gemini_api_key.get_secret_value()
+        if getattr(settings, "gemini_api_key", None)
+        else ""
+    )
+    if gemini_key:
+        gemini = _get_cached_gemini(
+            gemini_key,
+            settings.gemini_model,
+            getattr(settings, "gemini_fallback_model", "gemini-2.5-flash-lite"),
+        )
+        if gemini.available:
+            adapters.append(gemini)
+
+    ollama = _get_cached_ollama(settings.ollama_base_url, settings.ollama_model)
+    if ollama.available:
+        adapters.append(ollama)
+
+    return adapters
+
+
+def _resolve_adapters(adapter: Any = None) -> list[Any]:
+    if adapter is not None:
+        return [adapter]
+    return _get_configured_adapters()
+
+
+def _detect_dialect(session: AsyncSession) -> Literal["postgres", "sqlite"]:
+    bind = session.get_bind()
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", "") or ""
+    return "sqlite" if "sqlite" in dialect_name.lower() else "postgres"
+
+
 # ---------------------------------------------------------------------------
-# Context assembly
+# Context assembly & single-shipment rules (preserved intact)
 # ---------------------------------------------------------------------------
 
 
@@ -68,7 +215,6 @@ def load_shipment_context(shipment: Shipment) -> dict:
     total_shipping = sum(o.shipping_cost for o in orders)
     eta = latest_planned_arrival(shipment)
 
-    # Use stored leg CO2 if available, otherwise sum valid entries
     stored_co2 = [leg.co2_kg for leg in legs if leg.co2_kg is not None]
     co2_kg = sum(stored_co2) if stored_co2 else 0.0
 
@@ -116,11 +262,6 @@ def load_shipment_context(shipment: Shipment) -> dict:
             if str(a.status) != "RESOLVED"
         ],
     }
-
-
-# ---------------------------------------------------------------------------
-# Rule answers
-# ---------------------------------------------------------------------------
 
 
 def _demurrage_answer(shipment: Shipment) -> str:
@@ -185,7 +326,7 @@ def _rules_answer(shipment: Shipment) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Entry points
+# Single-shipment entry point
 # ---------------------------------------------------------------------------
 
 
@@ -197,75 +338,31 @@ async def answer_shipment_question(
     adapter=None,
     user=None,
 ) -> dict:
-    """Answer an operator question for a specific shipment.
-
-    Always calls needs_llm() first (item 9).
-    State which shipment it refers to (item 10).
-    Offline LLM returns advisory notice + deterministic facts (item 11).
-    """
+    """Answer an operator question for a specific shipment with full audit logging."""
     await session.refresh(shipment, ["legs", "orders", "alerts", "origin", "destination"])
     context = load_shipment_context(shipment)
 
     base_eta_status = _rules_answer(shipment)
     base_demurrage = _demurrage_answer(shipment)
 
-    # 1. Call needs_llm() first! If not judgment/explanation question, use deterministic rules
     q_lower = (question or "").lower()
     if not needs_llm(question):
-        if "demurrage" in q_lower or "fee" in q_lower:
-            return {"answer": base_demurrage, "source": "rules", "provenance": "DERIVED"}
-        return {"answer": base_eta_status, "source": "rules", "provenance": "DERIVED"}
-
-    # 2. Try LLM path
-    source = "rules_fallback"
-
-    adapters_to_try = []
-    if adapter is not None:
-        adapters_to_try.append(adapter)
-    else:
-        from nexafreight.adapters.llm.gemini import GeminiAdapter
-        from nexafreight.adapters.llm.groq import GroqAdapter
-        from nexafreight.adapters.llm.ollama import OllamaAdapter
-        from nexafreight.config import get_settings
-
-        _settings = get_settings()
-        _groq_key = (
-            _settings.groq_api_key.get_secret_value()
-            if getattr(_settings, "groq_api_key", None)
-            else None
+        answer = base_demurrage if ("demurrage" in q_lower or "fee" in q_lower) else base_eta_status
+        _record_llm_audit(
+            session,
+            shipment=shipment,
+            question=question,
+            answer=answer,
+            user=user,
+            note="shipment_rules",
+            source="rules",
         )
-        if _groq_key:
-            groq = GroqAdapter(
-                api_key=_groq_key,
-                model=getattr(_settings, "groq_model", "llama-3.3-70b-versatile"),
-            )
-            if groq.available:
-                adapters_to_try.append(groq)
+        await session.commit()
+        return {"answer": answer, "source": "rules", "provenance": "DERIVED"}
 
-        _gemini_key = (
-            _settings.gemini_api_key.get_secret_value()
-            if _settings.gemini_api_key
-            else None
-        )
-        if _gemini_key:
-            gemini = GeminiAdapter(
-                model_name=_settings.gemini_model,
-                api_key=_gemini_key,
-            )
-            if gemini.available:
-                adapters_to_try.append(gemini)
+    adapters_to_try = _resolve_adapters(adapter)
+    user_question = (question or "").strip()
 
-        ollama = OllamaAdapter(
-            base_url=_settings.ollama_base_url,
-            model=_settings.ollama_model,
-        )
-        if ollama.available:
-            adapters_to_try.append(ollama)
-
-    # Format user question for model context
-    user_question = question.strip()
-
-    # Separate system and user messages; json.dumps the context
     system_instruction = (
         "You are the NexaFreight AI Copilot. You provide professional, descriptive, "
         "and analytical answers to freight operator questions.\n\n"
@@ -280,29 +377,27 @@ async def answer_shipment_question(
         f"[SHIPMENT DATA]\n{json.dumps(context, indent=2)}\n[END DATA]\n\n"
         f"[USER QUESTION]\n{user_question}\n[END QUESTION]"
     )
-
     full_prompt = f"[SYSTEM INSTRUCTION]\n{system_instruction}\n\n{user_message}"
 
-    # Try cascaded adapters
     for ad in adapters_to_try:
         try:
             raw_answer = await ad.complete(full_prompt)
             if raw_answer:
                 answer = raw_answer.strip()
-                source = "llm"
                 _record_llm_audit(
                     session,
                     shipment=shipment,
                     question=question,
                     answer=answer,
                     user=user,
+                    note="shipment_llm",
+                    source="llm",
                 )
                 await session.commit()
-                return {"answer": answer, "source": source, "provenance": "DERIVED"}
-        except Exception as ad_err:
+                return {"answer": answer, "source": "llm", "provenance": "DERIVED"}
+        except Exception as ad_err:  # noqa: BLE001
             logger.warning("Copilot LLM adapter %s failed: %s", type(ad).__name__, ad_err)
 
-    # 3. Intelligent synthesized analysis fallback when external API quotas are exhausted
     logger.info("Serving synthesized domain-expert analysis for Copilot query")
     origin_name = context.get("origin") or "Origin Hub"
     dest_name = context.get("destination") or "Destination Hub"
@@ -327,9 +422,636 @@ async def answer_shipment_question(
         answer=answer,
         user=user,
         note="all_llm_unavailable_fallback",
+        source="rules_fallback",
     )
     await session.commit()
-    return {"answer": answer, "source": source, "provenance": "DERIVED"}
+    return {"answer": answer, "source": "rules_fallback", "provenance": "DERIVED"}
+
+
+# ---------------------------------------------------------------------------
+# Network semantic SQL & fallback helpers
+# ---------------------------------------------------------------------------
+
+
+def check_network_refusal(question: str) -> str | None:
+    """Return a refusal reason if the question targets restricted data or unsafe SQL."""
+    q = (question or "").strip()
+    if not q:
+        return "Empty question cannot be answered."
+    if _SQL_INJECTION_PATTERN.search(q):
+        return "unsafe_sql_pattern"
+    if _RESTRICTED_DATA_PATTERN.search(q):
+        return "restricted_table_or_column"
+    if _OUT_OF_SCOPE_PATTERN.search(q):
+        return "out_of_scope_metric"
+    return None
+
+
+def _build_extraction_prompt(question: str, registry: SemanticRegistry) -> tuple[str, str]:
+    """Build system instruction and user prompt for SemanticQuerySpec extraction."""
+    metrics_doc = "\n".join(
+        f"  - {name} (entity={m.entity}): {m.description}"
+        for name, m in registry.metrics.items()
+    )
+    entities_doc = "\n".join(
+        f"  - {name}: {', '.join(ent.columns)}"
+        for name, ent in registry.entities.items()
+    )
+    conflicts_doc = ", ".join(f"({a}, {b})" for a, b in registry.fanout_conflicts)
+
+    system_instruction = (
+        "You translate logistics control-tower questions into a governed SemanticQuerySpec JSON.\n"
+        "Rules:\n"
+        "1. Use ONLY listed entities, columns, and metrics.\n"
+        "2. Never combine fan-out conflict entity pairs in one query: "
+        f"{conflicts_doc}.\n"
+        "3. Set include_historical=false unless the user explicitly asks for historical/archived/all-time/by-provenance data.\n"
+        "4. Use dot notation 'entity.column' when referencing a dimension or filter on a joined entity.\n"
+        "5. For 'top'/'highest' questions use order_dir='desc'; for 'lowest' use order_dir='asc'."
+    )
+    prompt = (
+        f"Approved metrics:\n{metrics_doc}\n\n"
+        f"Approved entities and columns:\n{entities_doc}\n\n"
+        f"Operator question: {question}"
+    )
+    return system_instruction, prompt
+
+
+def _is_overview_question(question: str) -> bool:
+    q = (question or "").lower()
+    return bool(
+        re.search(
+            r"\b(network status|network overview|control tower overview|status check|"
+            r"fleet overview|network summary|overall network)\b",
+            q,
+        )
+    )
+
+
+def parse_network_intent(question: str) -> SemanticQuerySpec | None:
+    """Deterministic fallback intent parser for core KPI and analytical queries."""
+    q = (question or "").lower().strip()
+    if not q or check_network_refusal(q) is not None:
+        return None
+
+    include_historical = bool(
+        re.search(
+            r"\b(historical|history|archived?|all[- ]time|including historical|provenance)\b",
+            q,
+        )
+    )
+
+    wants_shipments = bool(
+        re.search(
+            r"\b(shipments?|how many.*shipments?|total shipments?|active shipments?|"
+            r"delayed shipments?|in[- ]transit shipments?|delivered shipments?|"
+            r"network status|status check|fleet)\b",
+            q,
+        )
+    )
+    wants_revenue = bool(re.search(r"\b(revenue|sales|order value)\b", q))
+    wants_sla = bool(
+        re.search(r"\b(sla breach|breach rate|sla failure|missed sla|breached)\b", q)
+    )
+    wants_co2 = bool(re.search(r"\b(co2|carbon|emissions?)\b", q))
+    wants_exposure = bool(
+        re.search(
+            r"\b(exposure|financial exposure|financial risk|alert exposure|demurrage)\b",
+            q,
+        )
+    )
+    wants_congestion = bool(
+        re.search(r"\b(congestion|congestion index|port congestion)\b", q)
+    )
+
+    metrics: list[str] = []
+    if wants_shipments:
+        metrics.append("active_shipments")
+    if wants_revenue:
+        metrics.append("total_revenue_usd")
+    if wants_sla:
+        metrics.append("sla_breach_rate")
+    if wants_co2:
+        metrics.append("total_co2_kg")
+    if wants_exposure:
+        metrics.append("total_exposure_usd")
+    if wants_congestion:
+        metrics.append("avg_congestion_index")
+
+    if not metrics:
+        return None
+
+    # Resolve fan-out conflicts conservatively: shipments + at most one child domain.
+    has_orders = wants_revenue or wants_sla
+    has_legs = wants_co2
+    has_alerts = wants_exposure
+    if has_orders and has_legs:
+        metrics = [m for m in metrics if m != "total_co2_kg"]
+    if has_orders and has_alerts:
+        metrics = [m for m in metrics if m != "total_exposure_usd"]
+    if has_legs and has_alerts:
+        metrics = [m for m in metrics if m != "total_exposure_usd"]
+
+    # Choose root entity compatible with selected metrics/dimensions.
+    if "avg_congestion_index" in metrics:
+        entity = "port_daily_stats"
+    elif "active_shipments" in metrics or re.search(
+        r"\b(by status|by origin|country|container|primary transport|provenance)\b", q
+    ):
+        entity = "shipments"
+    elif "total_revenue_usd" in metrics or "sla_breach_rate" in metrics:
+        entity = "orders"
+    elif "total_co2_kg" in metrics:
+        entity = "legs"
+    elif "total_exposure_usd" in metrics:
+        entity = "alerts"
+    else:
+        entity = "shipments"
+
+    # Dimensions
+    dimensions: list[str] = []
+    if re.search(r"\b(?:by|per|grouped by|across)\s+provenance\b", q):
+        dimensions.append("provenance")
+    if re.search(r"\b(?:by|per|grouped by)\s+(?:origin\s+)?country(?:\s+code)?\b", q):
+        dimensions.append("locations.country_code")
+    if re.search(r"\b(?:by|per|grouped by)\s+port(?:\s+(?:location\s+)?name)?\b", q):
+        dimensions.append("locations.name")
+    if re.search(r"\b(?:by|per|grouped by)\s+shipping\s+mode\b", q):
+        dimensions.append("shipping_mode" if entity == "orders" else "orders.shipping_mode")
+    elif re.search(r"\b(?:by|per|grouped by)\s+leg\s+(?:transport\s+)?mode\b", q) or (
+        re.search(r"\b(?:by|per|grouped by|which)\s+(?:transport\s+)?mode\b", q)
+        and entity == "legs"
+    ):
+        dimensions.append("transport_mode" if entity == "legs" else "legs.transport_mode")
+    elif re.search(r"\b(?:by|per|grouped by|which)\s+(?:primary\s+)?(?:transport\s+)?mode\b", q):
+        dimensions.append(
+            "primary_transport_mode"
+            if entity == "shipments"
+            else "shipments.primary_transport_mode"
+        )
+    if re.search(r"\b(?:by|per|grouped by)\s+(?:shipment\s+)?status\b", q) or _is_overview_question(q):
+        dimensions.append("status" if entity == "shipments" else "shipments.status")
+    if re.search(r"\b(?:by|per|grouped by)\s+(?:alert\s+)?severity\b", q):
+        dimensions.append("severity" if entity == "alerts" else "alerts.severity")
+    if re.search(r"\b(?:by|per|grouped by)\s+cargo\s+class\b", q):
+        dimensions.append("cargo_class")
+
+    # Filters
+    filters: list[FilterSpec] = []
+    if not any(d.endswith("status") for d in dimensions) and not _is_overview_question(q):
+        if re.search(r"\bdelayed\b", q):
+            filters.append(
+                FilterSpec(
+                    field="status" if entity == "shipments" else "shipments.status",
+                    op="=",
+                    value="DELAYED",
+                )
+            )
+        elif re.search(r"\bdelivered\b", q):
+            filters.append(
+                FilterSpec(
+                    field="status" if entity == "shipments" else "shipments.status",
+                    op="=",
+                    value="DELIVERED",
+                )
+            )
+        elif re.search(r"\bin[- ]transit\b", q):
+            filters.append(
+                FilterSpec(
+                    field="status" if entity == "shipments" else "shipments.status",
+                    op="=",
+                    value="IN_TRANSIT",
+                )
+            )
+
+    if re.search(r"\bopen\b", q) and ("total_exposure_usd" in metrics or "alert" in q):
+        filters.append(
+            FilterSpec(
+                field="status" if entity == "alerts" else "alerts.status",
+                op="=",
+                value="OPEN",
+            )
+        )
+
+    if re.search(r"\b(?:high\s+or\s+critical|critical\s+or\s+high)\b", q):
+        filters.append(
+            FilterSpec(
+                field="severity" if entity == "alerts" else "alerts.severity",
+                op="in",
+                value=["HIGH", "CRITICAL"],
+            )
+        )
+    elif re.search(r"\bcritical\b", q) and "alert" in q:
+        filters.append(
+            FilterSpec(
+                field="severity" if entity == "alerts" else "alerts.severity",
+                op="=",
+                value="CRITICAL",
+            )
+        )
+
+    if not any("mode" in d for d in dimensions):
+        for mode_kw, mode_val in (
+            (r"\b(?:sea|ocean)\s+shipments?\b", "SEA"),
+            (r"\bair\s+shipments?\b", "AIR"),
+            (r"\broad\s+shipments?\b", "ROAD"),
+            (r"\brail\s+shipments?\b", "RAIL"),
+        ):
+            if re.search(mode_kw, q):
+                filters.append(
+                    FilterSpec(
+                        field=(
+                            "primary_transport_mode"
+                            if entity == "shipments"
+                            else "shipments.primary_transport_mode"
+                        ),
+                        op="=",
+                        value=mode_val,
+                    )
+                )
+                break
+
+    cont_match = re.search(
+        r"\b(?:at least|>=|minimum of)\s+(\d+)\s+containers?\b", q
+    )
+    if cont_match:
+        filters.append(
+            FilterSpec(
+                field="container_count" if entity == "shipments" else "shipments.container_count",
+                op=">=",
+                value=int(cont_match.group(1)),
+            )
+        )
+    else:
+        gt_match = re.search(r"\b(?:more than|greater than|>)\s+(\d+)\s+containers?\b", q)
+        if gt_match:
+            filters.append(
+                FilterSpec(
+                    field="container_count" if entity == "shipments" else "shipments.container_count",
+                    op=">",
+                    value=int(gt_match.group(1)),
+                )
+            )
+
+    order_dir: Literal["asc", "desc"] = "asc" if re.search(r"\b(lowest|least|smallest|min)\b", q) else "desc"
+    limit = 50
+    top_match = re.search(r"\btop\s+(\d+)\b", q)
+    if top_match:
+        limit = max(1, min(200, int(top_match.group(1))))
+    elif re.search(r"\bwhich\b.*\b(highest|lowest|most|least)\b", q):
+        limit = 5
+
+    return SemanticQuerySpec(
+        entity=entity,
+        metrics=metrics,
+        dimensions=dimensions,
+        filters=filters,
+        include_historical=include_historical,
+        order_by=metrics[0],
+        order_dir=order_dir,
+        limit=limit,
+    )
+
+
+async def _compute_active_network_overview(session: AsyncSession) -> dict[str, Any]:
+    """Compute active control-tower counts strictly excluding HISTORICAL records."""
+    active_filter = Shipment.provenance != "HISTORICAL"
+    total_shipments = (
+        await session.execute(select(func.count(Shipment.id)).where(active_filter))
+    ).scalar() or 0
+    delayed_shipments = (
+        await session.execute(
+            select(func.count(Shipment.id)).where(
+                active_filter,
+                (Shipment.status == ShipmentStatus.DELAYED) | (Shipment.status == "DELAYED"),
+            )
+        )
+    ).scalar() or 0
+    in_transit_shipments = (
+        await session.execute(
+            select(func.count(Shipment.id)).where(
+                active_filter,
+                (Shipment.status == ShipmentStatus.IN_TRANSIT) | (Shipment.status == "IN_TRANSIT"),
+            )
+        )
+    ).scalar() or 0
+    delivered_shipments = (
+        await session.execute(
+            select(func.count(Shipment.id)).where(
+                active_filter,
+                (Shipment.status == ShipmentStatus.DELIVERED) | (Shipment.status == "DELIVERED"),
+            )
+        )
+    ).scalar() or 0
+    open_alerts = (
+        await session.execute(
+            select(func.count(Alert.id))
+            .join(Shipment, Alert.shipment_id == Shipment.id)
+            .where(Alert.status != "RESOLVED", active_filter)
+        )
+    ).scalar() or 0
+    total_exposure = (
+        await session.execute(
+            select(func.coalesce(func.sum(Alert.financial_exposure), 0.0))
+            .join(Shipment, Alert.shipment_id == Shipment.id)
+            .where(Alert.status != "RESOLVED", active_filter)
+        )
+    ).scalar() or 0.0
+    return {
+        "total_shipments": int(total_shipments),
+        "delayed_shipments": int(delayed_shipments),
+        "in_transit_shipments": int(in_transit_shipments),
+        "delivered_shipments": int(delivered_shipments),
+        "open_alerts": int(open_alerts),
+        "total_exposure": float(total_exposure),
+    }
+
+
+def _format_scalar(key: str, val: Any) -> str:
+    if isinstance(val, float):
+        if "rate" in key:
+            return f"{val:.4f}"
+        if "usd" in key or "exposure" in key or "revenue" in key:
+            return f"${val:,.2f}"
+        return f"{val:,.2f}"
+    return str(val)
+
+
+def _format_semantic_markdown(
+    question: str,
+    spec: SemanticQuerySpec,
+    rows: list[dict[str, Any]],
+    overview: dict[str, Any] | None = None,
+    *,
+    offline_notice: bool = False,
+) -> str:
+    """Deterministically format verified semantic SQL rows into Markdown."""
+    prefix = (
+        "[AI Advisory Offline] Operating in deterministic semantic fallback mode.\n\n"
+        if offline_notice
+        else ""
+    )
+
+    if _is_overview_question(question) and overview is not None:
+        return (
+            f"{prefix}Network Overview: {overview['total_shipments']} total active shipments "
+            f"({overview['in_transit_shipments']} in-transit, {overview['delayed_shipments']} delayed, "
+            f"{overview['delivered_shipments']} delivered). "
+            f"{overview['open_alerts']} active open alert(s) with "
+            f"${overview['total_exposure']:,.2f} total exposure across global corridors."
+        )
+
+    if not rows:
+        return (
+            f"{prefix}### Network Analytics Summary\n\n"
+            f"No matching records found for query on `{spec.entity}` "
+            f"(include_historical={spec.include_historical})."
+        )
+
+    lines = [
+        f"{prefix}### Network Analytics Summary (`{spec.entity}`)",
+        "",
+        f"Scope: {'Active + Historical' if spec.include_historical else 'Active network (excluding HISTORICAL)'}.",
+        "",
+    ]
+    for row in rows[:20]:
+        parts = [f"**{k}**: {_format_scalar(k, v)}" for k, v in row.items()]
+        lines.append("- " + " | ".join(parts))
+    return "\n".join(lines)
+
+
+async def run_network_semantic_pipeline(
+    session: AsyncSession,
+    *,
+    question: str,
+    adapter=None,
+    user=None,
+) -> dict[str, Any]:
+    """Execute the full network semantic SQL pipeline and return answer + debug metadata."""
+    dialect = _detect_dialect(session)
+    registry = load_semantic_registry()
+
+    # 1. Refusal / guard check
+    refusal_reason = check_network_refusal(question)
+    if refusal_reason is not None:
+        _record_llm_audit(
+            session,
+            question=question,
+            answer=REFUSAL_MESSAGE,
+            entity_type="network",
+            entity_id=None,
+            user=user,
+            note=f"refusal:{refusal_reason}",
+            source="rules",
+        )
+        await session.commit()
+        return {
+            "answer": REFUSAL_MESSAGE,
+            "source": "rules",
+            "provenance": "DERIVED",
+            "refused": True,
+            "spec": None,
+            "rows": [],
+        }
+
+    adapters_to_try = _resolve_adapters(adapter)
+    sys_inst, extract_prompt = _build_extraction_prompt(question, registry)
+
+    # 2. Structured SemanticQuerySpec extraction
+    # Fast-path deterministic intent parsing for non-judgment KPI/status queries when no explicit adapter is injected.
+    spec: SemanticQuerySpec | None = None
+    used_llm_extraction = False
+    if adapter is None and not needs_llm(question):
+        spec = parse_network_intent(question)
+
+    if spec is None:
+        for ad in adapters_to_try:
+            if not hasattr(ad, "extract_structured"):
+                continue
+            try:
+                candidate = await ad.extract_structured(
+                    extract_prompt,
+                    SemanticQuerySpec,
+                    system_instruction=sys_inst,
+                )
+                if candidate is not None:
+                    # Validate compilation + AST before accepting LLM-extracted spec
+                    sql_test, _ = compile_semantic_query(candidate, dialect=dialect, registry=registry)
+                    validate_sql_ast(sql_test, registry=registry, dialect=dialect)
+                    spec = candidate
+                    used_llm_extraction = True
+                    break
+            except (ValueError, SqlGuardViolation) as guard_err:
+                logger.warning("LLM extracted SemanticQuerySpec rejected by guard: %s", guard_err)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Structured extraction failed on %s: %s", type(ad).__name__, exc)
+
+    if spec is None:
+        spec = parse_network_intent(question)
+
+    # 3. If still None -> out-of-scope / ambiguous refusal or legacy overview fallback
+    if spec is None:
+        if _is_overview_question(question):
+            overview = await _compute_active_network_overview(session)
+            answer = (
+                f"Network Overview: {overview['total_shipments']} total active shipments "
+                f"({overview['in_transit_shipments']} in-transit, {overview['delayed_shipments']} delayed). "
+                f"{overview['open_alerts']} active open alert(s) across global corridors."
+            )
+            _record_llm_audit(
+                session,
+                question=question,
+                answer=answer,
+                entity_type="network",
+                entity_id=None,
+                user=user,
+                note="network_legacy_overview",
+                source="rules",
+            )
+            await session.commit()
+            return {
+                "answer": answer,
+                "source": "rules",
+                "provenance": "DERIVED",
+                "refused": False,
+                "spec": None,
+                "rows": [overview],
+            }
+
+        clarify = (
+            "Request could not be mapped to an approved semantic metric. "
+            "Please ask about active shipments, SLA breach rate, revenue, CO2 emissions, "
+            "alert financial exposure, or port congestion."
+        )
+        _record_llm_audit(
+            session,
+            question=question,
+            answer=clarify,
+            entity_type="network",
+            entity_id=None,
+            user=user,
+            note="refusal:out_of_scope_or_ambiguous",
+            source="rules",
+        )
+        await session.commit()
+        return {
+            "answer": clarify,
+            "source": "rules",
+            "provenance": "DERIVED",
+            "refused": True,
+            "spec": None,
+            "rows": [],
+        }
+
+    # 4. Compile -> AST Validate -> Execute guarded SQL
+    try:
+        sql, params = compile_semantic_query(spec, dialect=dialect, registry=registry)
+        validated_sql = validate_sql_ast(sql, registry=registry, dialect=dialect)
+        rows = await execute_guarded_query(
+            session,
+            sql=validated_sql,
+            params=params,
+            registry=registry,
+            dialect=dialect,
+        )
+        if dialect == "postgres":
+            # End the SET LOCAL TRANSACTION READ ONLY transaction before writing audit_logs.
+            await session.commit()
+    except (ValueError, SqlGuardViolation) as err:
+        logger.warning("Semantic query execution rejected: %s", err)
+        _record_llm_audit(
+            session,
+            question=question,
+            answer=REFUSAL_MESSAGE,
+            entity_type="network",
+            entity_id=None,
+            user=user,
+            note="refusal:semantic_guard_rejected",
+            source="rules",
+        )
+        await session.commit()
+        return {
+            "answer": REFUSAL_MESSAGE,
+            "source": "rules",
+            "provenance": "DERIVED",
+            "refused": True,
+            "spec": spec.model_dump(),
+            "rows": [],
+        }
+
+    overview_data = (
+        await _compute_active_network_overview(session)
+        if _is_overview_question(question)
+        else None
+    )
+
+    # 5. Grounded synthesis (LLM formatting over verified rows, or deterministic Markdown fallback)
+    should_use_llm = used_llm_extraction or needs_llm(question)
+    if should_use_llm and adapters_to_try:
+        synth_prompt = (
+            "[SYSTEM INSTRUCTION]\n"
+            "You are NexaFreight AI Copilot answering a network analytics inquiry.\n"
+            "Format the VERIFIED QUERY RESULTS into a concise Markdown summary.\n"
+            "CRITICAL: Cite ONLY numbers present in VERIFIED QUERY RESULTS verbatim. Never invent numbers.\n\n"
+            f"[SEMANTIC QUERY SPEC]\n{json.dumps(spec.model_dump(), indent=2)}\n\n"
+            f"[VERIFIED QUERY RESULTS]\n{json.dumps(rows, indent=2)}\n\n"
+            f"[USER QUESTION]\n{question}\n"
+        )
+        for ad in adapters_to_try:
+            try:
+                raw_answer = await ad.complete(synth_prompt)
+                if raw_answer:
+                    answer = raw_answer.strip()
+                    _record_llm_audit(
+                        session,
+                        question=question,
+                        answer=answer,
+                        entity_type="network",
+                        entity_id=None,
+                        user=user,
+                        note="network_semantic_sql_llm",
+                        source="llm",
+                    )
+                    await session.commit()
+                    return {
+                        "answer": answer,
+                        "source": "llm",
+                        "provenance": "DERIVED",
+                        "refused": False,
+                        "spec": spec.model_dump(),
+                        "rows": rows,
+                    }
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Network synthesis adapter %s failed: %s", type(ad).__name__, exc)
+
+    offline_fallback = needs_llm(question)
+    source: Literal["rules", "rules_fallback"] = "rules_fallback" if offline_fallback else "rules"
+    answer = _format_semantic_markdown(
+        question,
+        spec,
+        rows,
+        overview_data,
+        offline_notice=offline_fallback,
+    )
+    _record_llm_audit(
+        session,
+        question=question,
+        answer=answer,
+        entity_type="network",
+        entity_id=None,
+        user=user,
+        note="network_semantic_sql_fallback" if offline_fallback else "network_semantic_sql_rules",
+        source=source,
+    )
+    await session.commit()
+    return {
+        "answer": answer,
+        "source": source,
+        "provenance": "DERIVED",
+        "refused": False,
+        "spec": spec.model_dump(),
+        "rows": rows,
+    }
 
 
 async def answer_network_question(
@@ -339,121 +1061,49 @@ async def answer_network_question(
     adapter=None,
     user=None,
 ) -> dict:
-    """Answer fleet/network-level questions without returning one shipment's answer (item 9)."""
-    total_shipments = (await session.execute(select(func.count(Shipment.id)))).scalar() or 0
-    delayed_stmt = select(func.count(Shipment.id)).where(
-        (Shipment.status == ShipmentStatus.DELAYED) | (Shipment.status == "DELAYED")
+    """Answer fleet/network-level questions via governed semantic SQL + audit logging."""
+    result = await run_network_semantic_pipeline(
+        session,
+        question=question,
+        adapter=adapter,
+        user=user,
     )
-    delayed_shipments = (await session.execute(delayed_stmt)).scalar() or 0
-    in_transit_stmt = select(func.count(Shipment.id)).where(
-        (Shipment.status == ShipmentStatus.IN_TRANSIT) | (Shipment.status == "IN_TRANSIT")
-    )
-    in_transit_shipments = (await session.execute(in_transit_stmt)).scalar() or 0
-    open_alerts = (
-        await session.execute(select(func.count(Alert.id)).where(Alert.status != "RESOLVED"))
-    ).scalar() or 0
-
-    network_summary = (
-        f"Network Overview: {total_shipments} total shipments "
-        f"({in_transit_shipments} in-transit, {delayed_shipments} delayed). "
-        f"{open_alerts} active open alert(s) across global corridors."
-    )
-
-    q_lower = (question or "").lower()
-    if not needs_llm(question):
-        if "deliver" in q_lower:
-            delivered_stmt = select(func.count(Shipment.id)).where(
-                (Shipment.status == ShipmentStatus.DELIVERED) | (Shipment.status == "DELIVERED")
-            )
-            delivered_shipments = (await session.execute(delivered_stmt)).scalar() or 0
-            return {
-                "answer": f"Fleet Delivery Status: {delivered_shipments} shipment(s) currently recorded as delivered out of {total_shipments} total shipments across global corridors.",
-                "source": "rules",
-                "provenance": "DERIVED",
-            }
-        if "demurrage" in q_lower or "fee" in q_lower:
-            return {
-                "answer": f"Network Demurrage Assessment: {delayed_shipments} delayed shipment(s) incurring dwell penalties across {open_alerts} active corridor alerts. Select a specific shipment to review container-level demurrage breakdowns.",
-                "source": "rules",
-                "provenance": "DERIVED",
-            }
-        return {"answer": network_summary, "source": "rules", "provenance": "DERIVED"}
-
-    adapters_to_try = []
-    if adapter is not None:
-        adapters_to_try.append(adapter)
-    else:
-        from nexafreight.adapters.llm.gemini import GeminiAdapter
-        from nexafreight.adapters.llm.groq import GroqAdapter
-        from nexafreight.adapters.llm.ollama import OllamaAdapter
-        from nexafreight.config import get_settings
-
-        _settings = get_settings()
-        _groq_key = _settings.groq_api_key.get_secret_value() if getattr(_settings, "groq_api_key", None) else None
-        if _groq_key:
-            groq = GroqAdapter(api_key=_groq_key, model=getattr(_settings, "groq_model", "llama-3.3-70b-versatile"))
-            if groq.available:
-                adapters_to_try.append(groq)
-
-        _gemini_key = _settings.gemini_api_key.get_secret_value() if _settings.gemini_api_key else None
-        if _gemini_key:
-            gemini = GeminiAdapter(model_name=_settings.gemini_model, api_key=_gemini_key)
-            if gemini.available:
-                adapters_to_try.append(gemini)
-
-        ollama = OllamaAdapter(base_url=_settings.ollama_base_url, model=_settings.ollama_model)
-        if ollama.available:
-            adapters_to_try.append(ollama)
-
-    total_exposure = (
-        await session.execute(
-            select(func.sum(Alert.financial_exposure)).where(Alert.status != "RESOLVED")
-        )
-    ).scalar() or 0.0
-
-    prompt = (
-        f"[SYSTEM INSTRUCTION]\nYou are NexaFreight AI Copilot answering a network-level logistics inquiry.\n"
-        f"Provide a concise, professional operational assessment.\n\n"
-        f"[NETWORK DATA]\n{network_summary}\n"
-        f"Total Active Disruption Financial Exposure: ${total_exposure:,.2f}\n\n"
-        f"[USER QUESTION]\n{question}\n"
-    )
-
-    for ad in adapters_to_try:
-        try:
-            raw_answer = await ad.complete(prompt)
-            if raw_answer:
-                return {"answer": raw_answer.strip(), "source": "llm", "provenance": "DERIVED"}
-        except Exception as exc:
-            logger.warning("Network copilot adapter %s failed: %s", type(ad).__name__, exc)
-
     return {
-        "answer": f"### Global Network Intelligence Summary\n\n{network_summary}\n\n**AI Copilot Recommendation:** Operational corridors are executing within standard tolerance bands. No high-severity bottlenecks detected across monitored transport lanes.",
-        "source": "rules_fallback",
-        "provenance": "DERIVED",
+        "answer": result["answer"],
+        "source": result["source"],
+        "provenance": result["provenance"],
     }
 
 
 def _record_llm_audit(
     session: AsyncSession,
     *,
-    shipment: Shipment,
     question: str,
     answer: str,
+    shipment: Shipment | None = None,
+    entity_type: str | None = None,
+    entity_id: str | None = None,
     user=None,
     note: str | None = None,
+    source: str | None = None,
 ) -> None:
-    """Paper trail: every LLM interaction gets SHA-256 input/output hashes."""
+    """Paper trail: every Copilot interaction gets SHA-256 input/output hashes."""
+    resolved_entity_type = entity_type or ("shipment" if shipment is not None else "network")
+    resolved_entity_id = entity_id if entity_id is not None else (shipment.id if shipment is not None else None)
+    details = {"note": note or "ok"}
+    if source is not None:
+        details["source"] = source
+
     session.add(
         AuditLog(
             actor_type="user" if user is not None else "system",
             actor_id=getattr(user, "id", None),
             actor_name=getattr(user, "full_name", None) or "copilot",
             action="llm_query",
-            entity_type="shipment",
-            entity_id=shipment.id,
-            input_hash=hashlib.sha256(question.encode()).hexdigest(),
-            output_hash=hashlib.sha256(answer.encode()).hexdigest(),
-            details_json=f'{{"note": "{note or "ok"}"}}',
+            entity_type=resolved_entity_type,
+            entity_id=resolved_entity_id,
+            input_hash=hashlib.sha256((question or "").encode("utf-8")).hexdigest(),
+            output_hash=hashlib.sha256((answer or "").encode("utf-8")).hexdigest(),
+            details_json=json.dumps(details),
         )
     )

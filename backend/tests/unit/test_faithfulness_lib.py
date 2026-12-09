@@ -4,6 +4,11 @@ def test_extract_numbers():
     text = "The cost is $1,234.56, demurrage Rs 5,000, margin 50%, and base ETA is -10 days."
     assert extract_numbers(text) == [1234.56, 5000.0, 50.0, -10.0]
 
+
+def test_extract_numbers_unformatted_large_numbers():
+    text = "Revenue 90000.0 matches $90,000.00 and amount 1200.5 on 2026-12-09."
+    assert extract_numbers(text) == [90000.0, 90000.0, 1200.5, 2026.0, -12.0, -9.0]
+
 def test_extract_numbers_no_numbers():
     text = "There are no numbers here."
     assert extract_numbers(text) == []

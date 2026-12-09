@@ -10,7 +10,7 @@ def extract_numbers(text: str) -> list[float]:
     if not text:
         return []
     
-    pattern = r'-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?'
+    pattern = r'-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?'
     
     matches = re.findall(pattern, text)
     result = []

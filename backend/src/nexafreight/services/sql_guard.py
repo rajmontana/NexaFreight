@@ -146,6 +146,8 @@ def validate_sql_ast(
     for func in stmt.find_all(exp.Func):
         if isinstance(func, exp.Connector):
             continue
+        if isinstance(func, exp.If) and isinstance(func.parent, exp.Case):
+            continue
         func_name = func.sql_name().upper()
         if func_name not in ALLOWED_FUNCTIONS:
             raise SqlGuardViolation(f"SQL function '{func_name}' is not allowlisted")

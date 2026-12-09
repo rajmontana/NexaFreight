@@ -1,83 +1,159 @@
-"""Gemini Flash LLM adapter for the AI copilot (Definitive Plan Phase 7).
+"""Gemini LLM adapter for the AI copilot powered by `google-genai`.
 
 NEVER raises — returns None on any error so callers fall back to
-rule-based answers. Needs `google-generativeai` installed at runtime to
-activate; import is lazy (soft optional dependency for tests).
+other providers or deterministic rule-based answers.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+from typing import Any, TypeVar
+
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 CANDIDATE_GEMINI_MODELS = [
-    "gemini-3.5-flash",
-    "gemini-3.6-flash",
-    "gemini-flash-lite-latest",
-    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
 ]
+_DEPRECATED_GEMINI_ALIASES = frozenset({"gemini-1.5-flash", "gemini-1.5-flash-latest"})
+
+TModel = TypeVar("TModel", bound=BaseModel)
 
 
 class GeminiAdapter:
-    """Thin async adapter over `google-generativeai`.
+    """Thin async adapter over `google-genai` (`from google import genai`).
 
-    Available when both lib AND API key are present.
+    Available when both the `google-genai` package and an API key are present.
     """
 
-    def __init__(self, model_name: str | None = None, api_key: str | None = None):
-        """Create adapter from env config; model resolved lazily."""
-        self._api_key = api_key or os.getenv("GEMINI_API_KEY", "")
-        self._model_name = model_name or os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
+    def __init__(
+        self,
+        model_name: str | None = None,
+        api_key: str | None = None,
+        fallback_model: str | None = None,
+    ) -> None:
+        """Create adapter from explicit or environment config; client created lazily."""
+        self._api_key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
+        raw_model = (model_name or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+        self._model_name = (
+            DEFAULT_GEMINI_MODEL if raw_model in _DEPRECATED_GEMINI_ALIASES else raw_model
+        )
+        self._fallback_model = (fallback_model or CANDIDATE_GEMINI_MODELS[-1]).strip()
+        self._client: Any = None
 
     @property
     def available(self) -> bool:
-        """True when a real API key is configured (library check is lazy)."""
+        """True when an API key is configured and `google.genai` is importable."""
         if not self._api_key:
             return False
         try:
-            import google.generativeai  # noqa: F401
+            from google import genai  # noqa: F401
 
             return True
         except ImportError:
-            logger.debug("google-generativeai not installed; Gemini adapter unavailable")
+            logger.debug("google-genai not installed; Gemini adapter unavailable")
             return False
 
+    def _get_client(self) -> Any:
+        if self._client is None:
+            from google import genai
+
+            self._client = genai.Client(api_key=self._api_key)
+        return self._client
+
+    def _candidate_models(self) -> list[str]:
+        candidates = [self._model_name, self._fallback_model, *CANDIDATE_GEMINI_MODELS]
+        deduped: list[str] = []
+        for m in candidates:
+            if m and m not in deduped:
+                deduped.append(m)
+        return deduped
+
     async def complete(self, prompt: str) -> str | None:
-        """Get a completion with candidate model fallback. Returns None on any error (never raises)."""
+        """Get a text completion with candidate model fallback. Never raises."""
         if not self.available:
             return None
 
-        import asyncio
-
         try:
-            import google.generativeai as genai
+            from google.genai import types
 
-            genai.configure(api_key=self._api_key)
-        except Exception as cfg_err:
+            client = self._get_client()
+        except Exception as cfg_err:  # noqa: BLE001
             logger.warning("Gemini configuration failed: %s", cfg_err)
             return None
 
-        models_to_try = [self._model_name] + [
-            m for m in CANDIDATE_GEMINI_MODELS if m != self._model_name
-        ]
-
-        for m_name in models_to_try:
+        config = types.GenerateContentConfig(temperature=0.1, max_output_tokens=512)
+        for m_name in self._candidate_models():
             try:
-                model = genai.GenerativeModel(m_name)
                 response = await asyncio.wait_for(
                     asyncio.to_thread(
-                        model.generate_content,
-                        prompt,
-                        generation_config={"temperature": 0.1, "max_output_tokens": 512},
+                        client.models.generate_content,
+                        model=m_name,
+                        contents=prompt,
+                        config=config,
                     ),
-                    timeout=10.0,
+                    timeout=12.0,
                 )
-                if response and response.text:
-                    return str(response.text).strip()
+                text = getattr(response, "text", None)
+                if text:
+                    return str(text).strip()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Gemini complete with model %s failed: %s", m_name, exc)
+                continue
+
+        return None
+
+    async def extract_structured(
+        self,
+        prompt: str,
+        response_schema: type[TModel],
+        *,
+        system_instruction: str | None = None,
+    ) -> TModel | None:
+        """Extract a Pydantic model using native Gemini structured JSON output. Never raises."""
+        if not self.available:
+            return None
+
+        try:
+            from google.genai import types
+
+            client = self._get_client()
+        except Exception as cfg_err:  # noqa: BLE001
+            logger.warning("Gemini structured client init failed: %s", cfg_err)
+            return None
+
+        config = types.GenerateContentConfig(
+            temperature=0.0,
+            max_output_tokens=512,
+            response_mime_type="application/json",
+            response_schema=response_schema,
+            system_instruction=system_instruction,
+        )
+
+        for m_name in self._candidate_models():
+            try:
+                response = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        client.models.generate_content,
+                        model=m_name,
+                        contents=prompt,
+                        config=config,
+                    ),
+                    timeout=12.0,
+                )
+                parsed = getattr(response, "parsed", None)
+                if isinstance(parsed, response_schema):
+                    return parsed
+                text = getattr(response, "text", None)
+                if text:
+                    return response_schema.model_validate_json(str(text).strip())
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Gemini structured extraction with %s failed: %s", m_name, exc)
                 continue
 
         return None
