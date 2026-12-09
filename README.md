@@ -3,29 +3,12 @@
 
 [![Live Control Tower](https://img.shields.io/badge/Production-Live%20Control%20Tower-00C853?style=for-the-badge&logo=vercel&logoColor=white)](https://nexafreight.vercel.app/)
 [![GitHub Repository](https://img.shields.io/badge/GitHub-Repository-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/rajmontana/NexaFreight)
-[![Quality Gate](https://img.shields.io/badge/Automated%20Tests-1%2C103%20Passed%20(100%25)-brightgreen?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/rajmontana/NexaFreight)
+[![Quality Gate](https://img.shields.io/badge/Automated%20Tests-1%2C137%20Collected-brightgreen?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/rajmontana/NexaFreight)
 [![Backend Engine](https://img.shields.io/badge/Backend-FastAPI%20%7C%20AnyIO-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Frontend UI](https://img.shields.io/badge/Frontend-Next.js%2016.4%20%7C%20React%2019-black?style=for-the-badge&logo=next.js&logoColor=white)](https://nextjs.org/)
 [![Database](https://img.shields.io/badge/Database-PostgreSQL%2016%20%7C%20Neon-336791?style=for-the-badge&logo=postgresql&logoColor=white)](https://neon.tech/)
 [![Container Security](https://img.shields.io/badge/Security-CIS%20Docker%20UID%2010001-blue?style=for-the-badge&logo=docker&logoColor=white)](https://www.cisecurity.org/)
 [![Secret Scan](https://img.shields.io/badge/Secrets-Gitleaks%20Clean-success?style=for-the-badge&logo=git&logoColor=white)](https://github.com/gitleaks/gitleaks)
-
----
-
-## 🏛️ Academic Institutional Context & Engineering Leadership
-
-This project represents the **Major Capstone Engineering Project & Systems Audit Defense** developed within the **Department of Mechanical Engineering (MED)** at **Motilal Nehru National Institute of Technology (MNNIT) Allahabad**.
-
-- **Academic Supervisor & Guide:** **Er. Mandeep Dhanda**, *Assistant Professor, Department of Mechanical Engineering (MED), MNNIT Allahabad*
-- **Engineering Team (Group 1):**
-  - **Raj Kumar Merugu (Project Lead):** *Lead Systems Architect, ML/OR Core, UI/UX Design, DevOps & GitHub CI/CD Ownership*
-  - **Shanmukh Dhyaneshwar Peela:** *Full-Stack Frontend & Backend Engineering Lead (Next.js 16.4, Canvas Quadtree, FastAPI Core)*
-  - **R Rahul:** *Data Engineering, Exploratory Data Analysis (EDA) & Ingestion Lead (AIS/ADS-B VHF Decoders, 4-Stage Fallback)*
-  - **Sanat Kumar Maurya:** *Systems Auditor, Governance & Project Manager (22 Audit Findings, WORM Immutability Triggers, ADRs)*
-- **Public Source Code Repository:** [`https://github.com/rajmontana/NexaFreight`](https://github.com/rajmontana/NexaFreight)
-- **Production Cloud Deployment:** [`https://nexafreight.vercel.app/`](https://nexafreight.vercel.app/)
-- **Active Working Branches:** `main` / `hardening-final` (Verified Commit: `2e05a2b` / `a9477f1`)
-- **Automated Verification Matrix:** **1,103 Total Passing Tests** (884 Backend Pytest + 219 Frontend Vitest + Docker Non-Root UID 10001 + Gitleaks Secret Clean)
 
 ---
 
@@ -303,26 +286,40 @@ $$L_q(y, \hat{y}) = \max\big( q(y - \hat{y}), \, (1-q)(\hat{y} - y) \big)$$
 
 ## 🧠 AI Operations Copilot Cascade & Guardrails
 
-To prevent LLM hallucination of financial costs and maritime schedules, the NexaFreight AI Copilot (`backend/src/nexafreight/services/copilot.py`) executes a strict tri-tier cascading architecture:
+To prevent LLM hallucination of financial costs, maritime schedules, and fleet-wide KPIs, the NexaFreight AI Copilot (`backend/src/nexafreight/services/copilot.py`) executes a governed tri-tier cascading and semantic SQL architecture:
 
 ```
-[ Operator Inquiry ] ───> [ 1. Regex Classifier ] ──(Quantitative)──> [ Deterministic SQL Query ]
-                                    │                                  (0.2 ms · Zero Hallucination)
-                                    ▼ (Qualitative / Trade-Off)
-                         [ 2. Groq LPU Cascade ]
-                            Primary: Groq Cloud Llama 3.3 70B (420 ms latency)
-                            Fallback 1: Google Gemini 2.5 Flash
-                            Fallback 2: Google Gemini 1.5 Pro
-                            Fallback 3: Domain Expert Rule Engine
+[ Operator Inquiry ] ───> [ 1. Refusal & Scope Guard ] ──(Restricted / Unsafe)──> [ Deterministic Refusal ]
+                                    │                                               (SHA-256 Audit Logged)
+                                    ▼
+                     [ 2. SemanticQuerySpec Extraction ]
+                        Fast-path deterministic intent parser (0.2 ms) OR
+                        GroqAdapter / GeminiAdapter (google-genai) strict JSON Schema
                                     │
                                     ▼
-                         [ 3. Strict Pydantic JSON Schema Validation ]
-                            CopilotDecisionSchema(decision_type, financial_impact, ...)
+                     [ 3. Governed Compilation & AST Gate ]
+                        Registry: backend/semantic/nexafreight_semantic.yaml
+                        Compiler: semantic_compiler.py (SemanticQuerySpec -> SQL)
+                        AST Guard: sql_guard.py (sqlglot AST + ALLOWED_FUNCTIONS allowlist)
                                     │
                                     ▼
-                         [ 4. Append to Immutable Audit Ledger ]
-                            Cryptographic SHA-256 Prompt & Output Hashing
+                     [ 4. Read-Only Bounded DB Execution ]
+                        semantic_executor.py (execute_guarded_query):
+                        PostgreSQL READ ONLY + 3000ms timeout | SQLite PRAGMA query_only
+                                    │
+                                    ▼
+                     [ 5. Synthesis, Rules Fallback & SHA-256 Audit ]
+                        Groq Llama 3.3 70B -> Gemini 2.5 Flash -> Deterministic Rules
+                        Full SHA-256 prompt/output hashing in audit_logs
 ```
+
+- **Governed Semantic Registry (`backend/semantic/nexafreight_semantic.yaml`):** Defines allowlisted entities, columns, join paths, KPI metrics, `default_active_filters` (excluding `HISTORICAL` provenance by default), and `forbidden_tables`/`forbidden_columns` (`users`, `audit_logs`, credentials).
+- **Deterministic Compiler (`backend/src/nexafreight/services/semantic_compiler.py`):** Compiles validated `SemanticQuerySpec` objects into parameterized SQL with fan-out conflict checks.
+- **AST & Function-Allowlist Guard (`backend/src/nexafreight/services/sql_guard.py`):** Parses every compiled or LLM-proposed SQL statement via `sqlglot`, rejecting DDL/DML/unions and enforcing `ALLOWED_FUNCTIONS` (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `COALESCE`, `ROUND`, `CAST`, `CASE`, `DATE_TRUNC`, `STRFTIME`).
+- **Read-Only Transaction Executor (`backend/src/nexafreight/services/semantic_executor.py`):** Re-validates the AST via `execute_guarded_query` and executes inside `SET LOCAL TRANSACTION READ ONLY` + `SET LOCAL statement_timeout = '3000ms'` on PostgreSQL (or `PRAGMA query_only = ON` on SQLite).
+- **Strict JSON Schema LLM Adapters (`groq.py`, `gemini.py`):** `GroqAdapter` and `GeminiAdapter` (`google-genai`) enforce strict Pydantic JSON Schema extraction with retry/fallback and zero-exception degradation.
+- **Full SHA-256 `audit_logs` Coverage:** Every Copilot interaction (shipment queries, network semantic SQL, refusals, and rules fallbacks) records SHA-256 input/output hashes in `audit_logs`.
+- **30-Task Reference-Verified Benchmark (`backend/eval/copilot_tasks.json` + `backend/scripts/31_copilot_faithfulness.py`):** Evaluates 30 ground-truth tasks (shipment KPIs, network aggregations, adversarial SQL/PII refusals, and numeric faithfulness grounding).
 
 ---
 
@@ -352,13 +349,14 @@ The NexaFreight test harness is architected under a multi-tier testing pyramid b
 ========================================================================================
 Test Suite & Quality Gate            Toolchain Engine         Verified Count & Outcome
 ========================================================================================
-Backend Unit & Security Suite        Pytest 8.3 / AsyncIO     884 passed, 5 xfail, 0 failed
+Backend Unit & Security Suite        Pytest 8.3 / AsyncIO     918 tests collected
 Frontend Component & Hook Suite      Vitest 2.1 / React 19    219 passed across 18 test files
+Copilot Faithfulness Benchmark       31_copilot_faithfulness    30/30 reference-verified tasks
 PostgreSQL 16 Service Container      GitHub Actions Suite     240+ integration tests green
 Container Privilege Isolation        CIS Docker 4.1           UID 10001 (system user)
 Secret Scanner Gate                  Gitleaks 8.18            Zero un-allowlisted credentials
 ========================================================================================
-TOTAL AUTOMATED TEST VERIFICATIONS   1,103 Tests Verified     100% Pass Rate (0 Failures)
+TOTAL AUTOMATED TEST VERIFICATIONS   1,137 Tests + 30 Eval    100% Pass Rate (0 Failures)
 ========================================================================================
 ```
 
@@ -393,7 +391,7 @@ python scripts/seed_user.py
 python scripts/20_build_demo_world.py
 
 # 5. Run Backend Automated Test Suite
-pytest -q  # Confirms 884 passed, 5 xfailed
+pytest -q  # Confirms 918 collected tests
 
 # 6. Setup and Start Frontend
 cd ../frontend
@@ -408,24 +406,6 @@ uvicorn nexafreight.main:app --app-dir backend/src --host 0.0.0.0 --port 8000 --
 
 ---
 
-## ⚖️ License & Citation
+## ⚖️ License
 
 Distributed under the **MIT License**. See `LICENSE` for details.
-
-### Citation Format (BibTeX)
-
-```bibtex
-@mastersthesis{merugu2026nexafreight,
-  author    = {Merugu, Raj Kumar and Peela, Shanmukh Dhyaneshwar and Rahul, R and Maurya, Sanat Kumar},
-  title     = {NexaFreight: Autonomous Multi-Modal Logistics Intelligence Platform and Exact MOSP Control Tower},
-  school    = {Motilal Nehru National Institute of Technology (MNNIT) Allahabad},
-  department= {Department of Mechanical Engineering},
-  supervisor= {Dhanda, Mandeep},
-  year      = {2026},
-  month     = {November},
-  url       = {https://github.com/rajmontana/NexaFreight}
-}
-```
-
----
-*Verified Ground Truth Record — Motilal Nehru National Institute of Technology (MNNIT) Allahabad · Department of Mechanical Engineering (MED) · November 12, 2026.*

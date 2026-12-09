@@ -830,3 +830,40 @@ class TestLifespanIntegration:
         """get_current_positions() should be callable before the app starts."""
         result = get_current_positions()
         assert isinstance(result, dict)
+
+    async def test_multimodal_interpolation_persists_valid_provenance(
+        self, db_session, make_shipment, make_leg
+    ) -> None:
+        """End-to-end _run_interpolation_job persists valid PositionReports for ROAD and AIR legs."""
+        now = datetime.now(UTC)
+        shipment = await make_shipment()
+        await make_leg(
+            shipment_id=shipment.id,
+            mode=TransportMode.ROAD,
+            status=LegStatus.IN_PROGRESS,
+            route_geometry=SIMPLE_LINESTRING,
+            planned_departure=now - timedelta(minutes=30),
+            planned_arrival=now + timedelta(hours=2),
+            actual_departure=now - timedelta(minutes=30),
+        )
+        air_leg = await make_leg(
+            shipment_id=shipment.id,
+            sequence_number=2,
+            mode=TransportMode.AIR,
+            status=LegStatus.IN_PROGRESS,
+            route_geometry=GEODESIC_ARC,
+            planned_departure=now - timedelta(minutes=15),
+            planned_arrival=now + timedelta(hours=5),
+            actual_departure=now - timedelta(minutes=15),
+        )
+        air_leg.flight_number = "CA123"
+        await db_session.commit()
+
+        await _run_interpolation_job(db_session)
+
+        rows = (await db_session.execute(select(PositionReport))).scalars().all()
+        assert len(rows) >= 2
+        for row in rows:
+            assert row.provenance is not None
+            assert -90 <= row.latitude <= 90
+            assert -180 <= row.longitude <= 180

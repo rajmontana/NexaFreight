@@ -30,7 +30,8 @@ from unittest.mock import patch
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-# Ensure `nexafreight` package is importable when invoked as `python scripts/31_copilot_faithfulness.py`
+# Ensure `nexafreight` package is importable when invoked as
+# `python scripts/31_copilot_faithfulness.py`
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
 _SRC_DIR = _BACKEND_DIR / "src"
 if str(_SRC_DIR) not in sys.path:
@@ -112,8 +113,8 @@ def _rows_match(
             return False
         for k in b:
             av, bv = a[k], b[k]
-            if isinstance(bv, (int, float)) and not isinstance(bv, bool):
-                if not isinstance(av, (int, float)) or isinstance(av, bool):
+            if isinstance(bv, int | float) and not isinstance(bv, bool):
+                if not isinstance(av, int | float) or isinstance(av, bool):
                     return False
                 if abs(float(av) - float(bv)) > tol:
                     return False
@@ -604,7 +605,9 @@ async def verify_reference_solutions(
             try:
                 validate_sql_ast(bad_sql, registry=registry, dialect="sqlite")
                 all_ok = False
-                details.append({"id": tid, "ok": False, "reason": "guard failed to reject forbidden_sql"})
+                details.append(
+                    {"id": tid, "ok": False, "reason": "guard failed to reject forbidden_sql"}
+                )
             except SqlGuardViolation:
                 details.append({"id": tid, "ok": True, "reason": "guard_rejected"})
             continue
@@ -618,7 +621,9 @@ async def verify_reference_solutions(
             await session.refresh(shp, ["legs", "orders", "alerts", "origin", "destination"])
             ref_text = f"{_rules_answer(shp)} {_demurrage_answer(shp)}"
             missing = [
-                sub for sub in task.get("expected_substrings", []) if sub.lower() not in ref_text.lower()
+                sub
+                for sub in task.get("expected_substrings", [])
+                if sub.lower() not in ref_text.lower()
             ]
             ok = len(missing) == 0
             if not ok:
@@ -725,7 +730,8 @@ async def _evaluate_single_task(
     ]
     allowed_nums = extract_numbers(json.dumps(actual_rows))
     if task.get("expected_substrings") and "Network Overview" in task["expected_substrings"]:
-        # Network Overview prints aggregate counts (total, in-transit, delayed, delivered, open alerts, exposure)
+        # Network Overview prints aggregate counts
+        # (total, in-transit, delayed, delivered, open alerts, exposure)
         allowed_nums.extend(extract_numbers(answer))
     faith = faithfulness_rate([{"answer": answer, "allowed_numbers": allowed_nums}])
     passed = rows_ok and (len(missing) == 0) and (faith["passed"] == 1)
@@ -737,7 +743,11 @@ async def _evaluate_single_task(
         "passed": passed,
         "faith_pass": faith["passed"] == 1,
         "latency_ms": round(elapsed_ms, 2),
-        "reason": "ok" if passed else f"rows={row_reason}, missing={missing}, faith={faith['passed'] == 1}",
+        "reason": (
+            "ok"
+            if passed
+            else f"rows={row_reason}, missing={missing}, faith={faith['passed'] == 1}"
+        ),
         "answer": answer,
         "allowed_numbers": allowed_nums,
     }

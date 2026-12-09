@@ -7,8 +7,13 @@ from unittest.mock import AsyncMock
 import pytest
 from httpx import AsyncClient
 
-from nexafreight.api.routes.copilot import reset_copilot_rate_limits
+from nexafreight.api.routes.copilot import (
+    COPILOT_MAX_REQUESTS_PER_WINDOW,
+    check_copilot_rate_limit,
+    reset_copilot_rate_limits,
+)
 from nexafreight.enums import ShipmentStatus
+from nexafreight.exceptions import RateLimitExceededError
 from nexafreight.models.user import User
 from nexafreight.services.copilot import (
     _demurrage_answer,
@@ -172,3 +177,37 @@ async def test_copilot_offline_advisory_state(
     assert "[AI Advisory Offline]" in data["answer"]
     assert shp.id in data["answer"]
     assert data["source"] == "rules_fallback"
+
+
+def test_copilot_rate_limit_allows_under_cap():
+    """Sliding window allows up to COPILOT_MAX_REQUESTS_PER_WINDOW calls."""
+    user_id = "user_test_1"
+    for _ in range(COPILOT_MAX_REQUESTS_PER_WINDOW):
+        check_copilot_rate_limit(user_id)
+
+
+def test_copilot_rate_limit_rejects_over_cap():
+    """Exceeding COPILOT_MAX_REQUESTS_PER_WINDOW raises RateLimitExceededError (429)."""
+    user_id = "user_test_2"
+    for _ in range(COPILOT_MAX_REQUESTS_PER_WINDOW):
+        check_copilot_rate_limit(user_id)
+
+    with pytest.raises(RateLimitExceededError) as exc_info:
+        check_copilot_rate_limit(user_id)
+
+    assert exc_info.value.status_code == 429
+    assert "Copilot rate limit exceeded" in exc_info.value.message
+
+
+def test_copilot_rate_limit_isolated_per_user():
+    """Rate limit counter for one user does not affect another user."""
+    user_a = "user_a"
+    user_b = "user_b"
+
+    for _ in range(COPILOT_MAX_REQUESTS_PER_WINDOW):
+        check_copilot_rate_limit(user_a)
+
+    with pytest.raises(RateLimitExceededError):
+        check_copilot_rate_limit(user_a)
+
+    check_copilot_rate_limit(user_b)

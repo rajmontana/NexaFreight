@@ -1,5 +1,6 @@
-import re
 import math
+import re
+
 
 def extract_numbers(text: str) -> list[float]:
     """
@@ -29,7 +30,8 @@ def normalize(x: float) -> float:
         return 0.0
     order = math.floor(math.log10(abs(x)))
     digits = 4 - 1 - order
-    # Handle extremely large orders where rounding negative digits returns an int but it's safe as float
+    # Handle extremely large orders where rounding negative digits returns an int,
+    # safe as float
     return round(x, int(digits))
 
 def is_grounded(number: float, allowed_numbers: list[float], rel_tol=0.005) -> bool:

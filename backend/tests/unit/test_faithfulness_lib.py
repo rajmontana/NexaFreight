@@ -1,4 +1,5 @@
-from nexafreight.eval.faithfulness import extract_numbers, normalize, is_grounded, faithfulness_rate
+from nexafreight.eval.faithfulness import extract_numbers, faithfulness_rate, is_grounded, normalize
+
 
 def test_extract_numbers():
     text = "The cost is $1,234.56, demurrage Rs 5,000, margin 50%, and base ETA is -10 days."

@@ -97,7 +97,10 @@ class GroqAdapter:
                 "messages": [
                     {
                         "role": "system",
-                        "content": "You are NexaFreight AI Copilot, an expert logistics and supply chain assistant.",
+                        "content": (
+                            "You are NexaFreight AI Copilot, an expert logistics "
+                            "and supply chain assistant."
+                        ),
                     },
                     {"role": "user", "content": prompt},
                 ],
@@ -210,7 +213,8 @@ class GroqAdapter:
                     {
                         "role": "system",
                         "content": (
-                            f"{sys_msg}\nYou MUST output valid JSON matching this schema:\n{schema_hint}"
+                            f"{sys_msg}\nYou MUST output valid JSON matching "
+                            f"this schema:\n{schema_hint}"
                         ),
                     },
                     {"role": "user", "content": prompt},
@@ -241,7 +245,8 @@ class GroqAdapter:
                                 {
                                     "role": "user",
                                     "content": (
-                                        f"Your previous JSON failed Pydantic validation: {val_err}. "
+                                        "Your previous JSON failed Pydantic validation: "
+                                        f"{val_err}. "
                                         "Fix only the invalid fields and return valid JSON."
                                     ),
                                 }

@@ -1415,3 +1415,78 @@ class TestParsingHelpers:
         assert result.asset_type == AssetType.SEA
         assert result.provenance == Provenance.REAL
         assert result.reported_at == FIXED_NOW
+
+
+# ===========================================================================
+# 15. BoundingBox mode & cache cap eviction
+# ===========================================================================
+
+
+class TestBboxAndCacheCap:
+    def test_build_subscription_payload_default(self) -> None:
+        """Default mode contains FiltersShipMMSI and does NOT contain BoundingBox."""
+        mmsis = frozenset(["123456789", "987654321"])
+        payload = _build_subscription_payload("test-key", mmsis, None)
+
+        parsed = json.loads(payload)
+        assert parsed["APIKey"] == "test-key"
+        assert sorted(parsed["FiltersShipMMSI"]) == ["123456789", "987654321"]
+        assert "BoundingBox" not in parsed
+
+    def test_build_subscription_payload_bbox(self) -> None:
+        """Bbox mode contains singular key BoundingBox and NO FiltersShipMMSI."""
+        mmsis = frozenset(["123456789"])
+        bbox_json = "[[[[-10.0, -10.0], [10.0, 10.0]]]]"
+        payload = _build_subscription_payload("test-key", mmsis, bbox_json)
+
+        parsed = json.loads(payload)
+        assert parsed["APIKey"] == "test-key"
+        assert parsed["BoundingBox"] == [[[[-10.0, -10.0], [10.0, 10.0]]]]
+        assert "FiltersShipMMSI" not in parsed
+
+    def test_parse_position_report_permissive_parser(self) -> None:
+        """Bbox-mode parser accepts an arbitrary valid 9-digit MMSI not in configured list."""
+        now = datetime.now(UTC)
+        message = {
+            "MessageType": "PositionReport",
+            "MetaData": {"MMSI": "111222333"},
+            "Message": {
+                "PositionReport": {
+                    "Latitude": 12.34,
+                    "Longitude": 56.78,
+                    "Sog": 10.5,
+                    "TrueHeading": 90,
+                }
+            },
+        }
+        configured_mmsis = frozenset(["999999999"])
+
+        assert _parse_position_report(message, now, configured_mmsis, bbox_active=False) is None
+        position = _parse_position_report(message, now, configured_mmsis, bbox_active=True)
+        assert position is not None
+        assert position.asset_id == "111222333"
+
+    async def test_cache_cap_eviction(self) -> None:
+        """Inserting cap+1 distinct MMSIs evicts the oldest entry."""
+        adapter = AISStreamAdapter(["111111111"], api_key="test-key")
+        cap = 5000
+        adapter._bbox_json = "[[[[-10.0, -10.0], [10.0, 10.0]]]]"
+
+        for i in range(cap + 1):
+            mmsi = f"{i:09d}"
+            msg = {
+                "MessageType": "PositionReport",
+                "MetaData": {"MMSI": mmsi},
+                "Message": {
+                    "PositionReport": {
+                        "Latitude": 10.0,
+                        "Longitude": 20.0,
+                    }
+                },
+            }
+            await adapter._handle_raw_message(json.dumps(msg))
+
+        async with adapter._lock:
+            assert len(adapter._state.cache) == cap
+            assert "000000000" not in adapter._state.cache
+            assert f"{cap:09d}" in adapter._state.cache

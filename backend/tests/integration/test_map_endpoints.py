@@ -1148,3 +1148,78 @@ class TestBuildPortsCollection:
         result = await _build_ports_collection(session=db_session)
         assert result.type == "FeatureCollection"
         assert result.features == []
+
+
+# ===========================================================================
+# 10. End-to-end SSE streaming pipeline & determinism
+# ===========================================================================
+
+
+class TestSSEPipelineEndToEnd:
+    async def test_sse_position_stream_pipeline_sla_and_feed_health(
+        self,
+        client: AsyncClient,
+        auth_headers: dict[str, str],
+        db_session,
+        make_shipment,
+        make_leg,
+    ) -> None:
+        """End-to-end pipeline: interpolate legs, check snapshot, SSE SLA, and feed-health."""
+        from datetime import timedelta
+
+        from nexafreight.workers.position_interpolator import _run_interpolation_job
+
+        now = datetime.now(UTC)
+        shipment = await make_shipment()
+        await make_leg(
+            shipment_id=shipment.id,
+            mode=TransportMode.ROAD,
+            status=LegStatus.IN_PROGRESS,
+            route_geometry=json.dumps(
+                {"type": "LineString", "coordinates": [[-74.01, 40.71], [-118.24, 34.05]]}
+            ),
+            planned_departure=now - timedelta(minutes=30),
+            planned_arrival=now + timedelta(hours=2),
+            actual_departure=now - timedelta(minutes=30),
+        )
+        await db_session.commit()
+        await _run_interpolation_job(db_session)
+
+        snap = await client.get("/api/map/positions/snapshot", headers=auth_headers)
+        assert snap.status_code == 200
+
+        start_time = datetime.now(UTC)
+        collected_events: list[list[dict[str, Any]]] = []
+        first_event_time: datetime | None = None
+
+        async for chunk in _sse_generator(interval_s=0.0, heartbeat_s=30.0):
+            if first_event_time is None:
+                first_event_time = datetime.now(UTC)
+            for line in chunk.strip().split("\n"):
+                if line.startswith("data:"):
+                    payload = json.loads(line.split("data:", 1)[1].strip())
+                    if not isinstance(payload, list):
+                        payload = [payload]
+                    collected_events.append(payload)
+            if len(collected_events) >= 2:
+                break
+
+        assert first_event_time is not None
+        assert (first_event_time - start_time).total_seconds() <= 6.0
+        positions = [p for batch in collected_events for p in batch]
+        assert len(positions) > 0
+        for pos in positions:
+            assert pos.get("provenance") is not None
+            lat = pos.get("lat", pos.get("latitude"))
+            lon = pos.get("lon", pos.get("longitude"))
+            assert isinstance(lat, int | float) and -90 <= lat <= 90
+            assert isinstance(lon, int | float) and -180 <= lon <= 180
+
+        health_resp = await client.get("/api/map/feed-health", headers=auth_headers)
+        assert health_resp.status_code == 200
+        health_data = health_resp.json()
+        adapters = health_data["adapters"] if isinstance(health_data, dict) else health_data
+        for adapter_health in adapters:
+            assert "adapter_name" in adapter_health
+            assert "is_healthy" in adapter_health
+            assert adapter_health.get("provenance") is not None

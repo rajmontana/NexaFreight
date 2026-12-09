@@ -209,7 +209,7 @@ def load_shipment_context(shipment: Shipment) -> dict:
 
     Uses stored leg CO2 directly (item 12).
     """
-    legs = sorted(shipment.legs, key=lambda l: l.sequence_number)
+    legs = sorted(shipment.legs, key=lambda leg: leg.sequence_number)
     orders = shipment.orders
     total_revenue = sum(o.revenue for o in orders)
     total_shipping = sum(o.shipping_cost for o in orders)
@@ -307,8 +307,8 @@ def _rules_answer(shipment: Shipment) -> str:
         if eta and eta > deadline:
             days = max(1, (eta - deadline).days)
             return (
-                f"Shipment {shipment.id} SLA breach: order {order.order_number} misses its deadline "
-                f"{deadline:%Y-%m-%d} by ~{days} day(s) "
+                f"Shipment {shipment.id} SLA breach: order {order.order_number} "
+                f"misses its deadline {deadline:%Y-%m-%d} by ~{days} day(s) "
                 f"(latest planned arrival {eta:%Y-%m-%d})."
             )
         eta_text = f"{eta:%Y-%m-%d}" if eta else "unknown"
@@ -368,12 +368,16 @@ async def answer_shipment_question(
         "and analytical answers to freight operator questions.\n\n"
         "STYLE DIRECTIVE:\n"
         "1. Never give one-word answers. Use structured Markdown paragraphs.\n"
-        "2. When numbers appear, cite them from SYSTEM COMPUTED FACTS or SHIPMENT DATA verbatim - never invent figures.\n"
+        "2. When numbers appear, cite them from SYSTEM COMPUTED FACTS or "
+        "SHIPMENT DATA verbatim - never invent figures.\n"
         f"3. State clearly in your response that this analysis applies to Shipment {shipment.id}."
     )
 
     user_message = (
-        f"[SYSTEM COMPUTED FACTS]\n- Delivery Status: {base_eta_status}\n- Demurrage: {base_demurrage}\n[END FACTS]\n\n"
+        f"[SYSTEM COMPUTED FACTS]\n"
+        f"- Delivery Status: {base_eta_status}\n"
+        f"- Demurrage: {base_demurrage}\n"
+        f"[END FACTS]\n\n"
         f"[SHIPMENT DATA]\n{json.dumps(context, indent=2)}\n[END DATA]\n\n"
         f"[USER QUESTION]\n{user_question}\n[END QUESTION]"
     )
@@ -408,11 +412,14 @@ async def answer_shipment_question(
     answer = (
         f"[AI Advisory Offline] Operating in deterministic fallback mode.\n\n"
         f"### Operational Copilot Assessment: Shipment {shipment.id}\n\n"
-        f"**Route Overview:** Active corridor connecting **{origin_name}** to **{dest_name}** via **{mode_str}** transit.\n\n"
+        f"**Route Overview:** Active corridor connecting **{origin_name}** to "
+        f"**{dest_name}** via **{mode_str}** transit.\n\n"
         f"- **Delivery Schedule & SLA:** {base_eta_status}\n"
-        f"- **Demurrage & Financial Risk:** {base_demurrage} (Total Cargo Value: {revenue_str})\n"
+        f"- **Demurrage & Financial Risk:** {base_demurrage} "
+        f"(Total Cargo Value: {revenue_str})\n"
         f"- **Carbon Efficiency:** Estimated transit emission is **{co2_str}**.\n\n"
-        f"**Recommended Action:** Corridor parameters are nominal. Continue tracking telemetry checkpoints along the route."
+        f"**Recommended Action:** Corridor parameters are nominal. "
+        f"Continue tracking telemetry checkpoints along the route."
     )
 
     _record_llm_audit(
@@ -465,8 +472,10 @@ def _build_extraction_prompt(question: str, registry: SemanticRegistry) -> tuple
         "1. Use ONLY listed entities, columns, and metrics.\n"
         "2. Never combine fan-out conflict entity pairs in one query: "
         f"{conflicts_doc}.\n"
-        "3. Set include_historical=false unless the user explicitly asks for historical/archived/all-time/by-provenance data.\n"
-        "4. Use dot notation 'entity.column' when referencing a dimension or filter on a joined entity.\n"
+        "3. Set include_historical=false unless the user explicitly asks for "
+        "historical/archived/all-time/by-provenance data.\n"
+        "4. Use dot notation 'entity.column' when referencing a dimension or filter "
+        "on a joined entity.\n"
         "5. For 'top'/'highest' questions use order_dir='desc'; for 'lowest' use order_dir='asc'."
     )
     prompt = (
@@ -589,7 +598,10 @@ def parse_network_intent(question: str) -> SemanticQuerySpec | None:
             if entity == "shipments"
             else "shipments.primary_transport_mode"
         )
-    if re.search(r"\b(?:by|per|grouped by)\s+(?:shipment\s+)?status\b", q) or _is_overview_question(q):
+    if (
+        re.search(r"\b(?:by|per|grouped by)\s+(?:shipment\s+)?status\b", q)
+        or _is_overview_question(q)
+    ):
         dimensions.append("status" if entity == "shipments" else "shipments.status")
     if re.search(r"\b(?:by|per|grouped by)\s+(?:alert\s+)?severity\b", q):
         dimensions.append("severity" if entity == "alerts" else "alerts.severity")
@@ -687,13 +699,19 @@ def parse_network_intent(question: str) -> SemanticQuerySpec | None:
         if gt_match:
             filters.append(
                 FilterSpec(
-                    field="container_count" if entity == "shipments" else "shipments.container_count",
+                    field=(
+                        "container_count"
+                        if entity == "shipments"
+                        else "shipments.container_count"
+                    ),
                     op=">",
                     value=int(gt_match.group(1)),
                 )
             )
 
-    order_dir: Literal["asc", "desc"] = "asc" if re.search(r"\b(lowest|least|smallest|min)\b", q) else "desc"
+    order_dir: Literal["asc", "desc"] = (
+        "asc" if re.search(r"\b(lowest|least|smallest|min)\b", q) else "desc"
+    )
     limit = 50
     top_match = re.search(r"\btop\s+(\d+)\b", q)
     if top_match:
@@ -795,7 +813,8 @@ def _format_semantic_markdown(
     if _is_overview_question(question) and overview is not None:
         return (
             f"{prefix}Network Overview: {overview['total_shipments']} total active shipments "
-            f"({overview['in_transit_shipments']} in-transit, {overview['delayed_shipments']} delayed, "
+            f"({overview['in_transit_shipments']} in-transit, "
+            f"{overview['delayed_shipments']} delayed, "
             f"{overview['delivered_shipments']} delivered). "
             f"{overview['open_alerts']} active open alert(s) with "
             f"${overview['total_exposure']:,.2f} total exposure across global corridors."
@@ -808,10 +827,15 @@ def _format_semantic_markdown(
             f"(include_historical={spec.include_historical})."
         )
 
+    scope_label = (
+        "Active + Historical"
+        if spec.include_historical
+        else "Active network (excluding HISTORICAL)"
+    )
     lines = [
         f"{prefix}### Network Analytics Summary (`{spec.entity}`)",
         "",
-        f"Scope: {'Active + Historical' if spec.include_historical else 'Active network (excluding HISTORICAL)'}.",
+        f"Scope: {scope_label}.",
         "",
     ]
     for row in rows[:20]:
@@ -858,7 +882,8 @@ async def run_network_semantic_pipeline(
     sys_inst, extract_prompt = _build_extraction_prompt(question, registry)
 
     # 2. Structured SemanticQuerySpec extraction
-    # Fast-path deterministic intent parsing for non-judgment KPI/status queries when no explicit adapter is injected.
+    # Fast-path deterministic intent parsing for non-judgment KPI/status queries
+    # when no explicit adapter is injected.
     spec: SemanticQuerySpec | None = None
     used_llm_extraction = False
     if adapter is None and not needs_llm(question):
@@ -876,7 +901,9 @@ async def run_network_semantic_pipeline(
                 )
                 if candidate is not None:
                     # Validate compilation + AST before accepting LLM-extracted spec
-                    sql_test, _ = compile_semantic_query(candidate, dialect=dialect, registry=registry)
+                    sql_test, _ = compile_semantic_query(
+                        candidate, dialect=dialect, registry=registry
+                    )
                     validate_sql_ast(sql_test, registry=registry, dialect=dialect)
                     spec = candidate
                     used_llm_extraction = True
@@ -895,7 +922,8 @@ async def run_network_semantic_pipeline(
             overview = await _compute_active_network_overview(session)
             answer = (
                 f"Network Overview: {overview['total_shipments']} total active shipments "
-                f"({overview['in_transit_shipments']} in-transit, {overview['delayed_shipments']} delayed). "
+                f"({overview['in_transit_shipments']} in-transit, "
+                f"{overview['delayed_shipments']} delayed). "
                 f"{overview['open_alerts']} active open alert(s) across global corridors."
             )
             _record_llm_audit(
@@ -992,7 +1020,8 @@ async def run_network_semantic_pipeline(
             "[SYSTEM INSTRUCTION]\n"
             "You are NexaFreight AI Copilot answering a network analytics inquiry.\n"
             "Format the VERIFIED QUERY RESULTS into a concise Markdown summary.\n"
-            "CRITICAL: Cite ONLY numbers present in VERIFIED QUERY RESULTS verbatim. Never invent numbers.\n\n"
+            "CRITICAL: Cite ONLY numbers present in VERIFIED QUERY RESULTS verbatim. "
+            "Never invent numbers.\n\n"
             f"[SEMANTIC QUERY SPEC]\n{json.dumps(spec.model_dump(), indent=2)}\n\n"
             f"[VERIFIED QUERY RESULTS]\n{json.dumps(rows, indent=2)}\n\n"
             f"[USER QUESTION]\n{question}\n"
@@ -1089,7 +1118,11 @@ def _record_llm_audit(
 ) -> None:
     """Paper trail: every Copilot interaction gets SHA-256 input/output hashes."""
     resolved_entity_type = entity_type or ("shipment" if shipment is not None else "network")
-    resolved_entity_id = entity_id if entity_id is not None else (shipment.id if shipment is not None else None)
+    resolved_entity_id = (
+        entity_id
+        if entity_id is not None
+        else (shipment.id if shipment is not None else None)
+    )
     details = {"note": note or "ok"}
     if source is not None:
         details["source"] = source
