@@ -21,6 +21,7 @@ import {
 import { askCopilot } from '@/lib/nexafreight';
 import { useAuthStore } from '@/store/useAuthStore';
 import { ProvenanceChip } from './ProvenanceBadge';
+import CopilotMarkdown from './CopilotMarkdown';
 
 interface Message {
   id: string;
@@ -90,9 +91,9 @@ export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockP
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, dockMode]);
 
-  // Auth gate & route guard: do not render on login page or when unauthenticated
+  // Auth gate & route guard: do not render on login page or before auth hydration
   if (pathname === '/login') return null;
-  if (isHydrated && !isAuthenticated) return null;
+  if (!isHydrated || !isAuthenticated) return null;
 
   const handleSend = async (questionText?: string) => {
     const textToSend = (questionText || input).trim();
@@ -303,10 +304,14 @@ export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockP
                 backgroundColor: msg.sender === 'user' ? 'var(--cobalt)' : 'var(--bg-subtle)',
                 color: msg.sender === 'user' ? '#FFFFFF' : 'var(--ink)',
                 border: msg.sender === 'user' ? 'none' : '1px solid var(--border-hairline)',
-                whiteSpace: 'pre-line',
+                whiteSpace: msg.sender === 'user' ? 'pre-wrap' : 'normal',
               }}
             >
-              {msg.text}
+              {msg.sender === 'copilot' ? (
+                <CopilotMarkdown content={msg.text} />
+              ) : (
+                msg.text
+              )}
             </div>
           </div>
         ))}
@@ -393,10 +398,11 @@ export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockP
       {/* 1. Tactical Full-Height Right Sidebar Mode */}
       {isOpen && dockMode === 'sidebar' && (
         <aside
-          className="fixed top-0 right-0 bottom-0 w-[440px] max-w-[95vw] h-screen z-[1080] flex flex-col border-l shadow-2xl transition-all duration-200"
+          className="fixed top-0 right-0 bottom-0 w-[440px] max-w-[95vw] h-screen z-[1080] flex flex-col border-l transition-colors duration-200"
           style={{
             backgroundColor: 'var(--paper)',
             borderColor: 'var(--border-hairline)',
+            boxShadow: 'none',
           }}
           aria-label="AI Decision Copilot Sidebar"
         >
@@ -407,15 +413,16 @@ export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockP
       {/* 2. Full Screen Mode (Dedicated Large Command View) */}
       {isOpen && dockMode === 'fullscreen' && (
         <div
-          className="fixed inset-0 z-[1090] bg-black/50 backdrop-blur-sm flex items-center justify-center p-3 md:p-6"
+          className="fixed inset-0 z-[1090] bg-black/40 flex items-center justify-center p-3 md:p-6"
           aria-modal="true"
           role="dialog"
         >
           <div
-            className="w-full max-w-5xl h-full max-h-[96vh] rounded-[4px] flex flex-col overflow-hidden border shadow-2xl"
+            className="w-full max-w-5xl h-full max-h-[96vh] rounded-[3px] flex flex-col overflow-hidden border"
             style={{
               backgroundColor: 'var(--paper)',
               borderColor: 'var(--border-hairline)',
+              boxShadow: 'none',
             }}
           >
             {renderChatContent(true)}
@@ -427,10 +434,11 @@ export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockP
       {isOpen && dockMode === 'floating' && (
         <div className="fixed bottom-16 right-4 z-[1080] flex flex-col items-end select-none">
           <div
-            className="w-[390px] max-w-[calc(100vw-32px)] h-[540px] rounded-[3px] flex flex-col overflow-hidden border shadow-xl"
+            className="w-[390px] max-w-[calc(100vw-32px)] h-[540px] rounded-[3px] flex flex-col overflow-hidden border"
             style={{
               backgroundColor: 'var(--paper)',
               borderColor: 'var(--border-hairline)',
+              boxShadow: 'none',
             }}
           >
             {renderChatContent(false)}
@@ -442,11 +450,12 @@ export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockP
       <div className="fixed bottom-4 right-4 z-[1075] flex items-center gap-2 select-none">
         <button
           onClick={() => setIsOpen((prev) => !prev)}
-          className="flex items-center gap-2 px-3 py-2 rounded-[3px] border transition-all focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cobalt)] shadow-sm hover:border-[var(--cobalt)]"
+          className="flex items-center gap-2 px-3 py-2 rounded-[3px] border transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cobalt)] hover:border-[var(--cobalt)]"
           style={{
             backgroundColor: isOpen ? 'var(--cobalt)' : 'var(--ink)',
             borderColor: 'var(--border-hairline)',
             color: '#FFFFFF',
+            boxShadow: 'none',
           }}
           title={isOpen ? 'Collapse AI Copilot' : 'Open AI Decision Copilot (Sidebar / Full Screen)'}
           aria-expanded={isOpen}

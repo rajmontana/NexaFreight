@@ -80,7 +80,7 @@ function AlertsPageContent() {
             role="presentation"
           >
             <div
-              className="w-full max-w-2xl max-h-[85vh] overflow-y-auto"
+              className="w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden"
               style={{
                 backgroundColor: 'var(--paper)',
                 border: '1px solid var(--ink, #16181D)',
@@ -92,7 +92,7 @@ function AlertsPageContent() {
               aria-label="Reroute trade-off desk"
             >
               <div
-                className="flex items-center justify-between px-4 py-2.5 border-b"
+                className="flex items-center justify-between px-4 py-2.5 border-b flex-shrink-0"
                 style={{ borderColor: 'var(--border-hairline)', background: 'var(--bg-subtle)' }}
               >
                 <span className="font-mono text-[11px] tracking-[0.14em] text-[var(--text-secondary)]">
@@ -106,11 +106,10 @@ function AlertsPageContent() {
                   CLOSE ✕
                 </button>
               </div>
-              <div className="p-5">
+              <div className="p-5 overflow-y-auto flex-1">
                 <RerouteOptions
                   alertId={activeOptionsAlertId}
                   onApproved={handleDecisionExecuted}
-                  onClose={() => setActiveOptionsAlertId(null)}
                 />
               </div>
             </div>

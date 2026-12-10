@@ -62,16 +62,16 @@ function getZoomForType(type: string, category: string, boundingbox?: string[]):
 // Icon for result type
 function getResultIcon(type: string, category: string) {
   if (['house', 'building', 'address', 'shop', 'amenity', 'office'].includes(type) || category === 'building') {
-    return <Building2 className="w-3 h-3 text-[var(--cyan-primary)] flex-shrink-0" />;
+    return <Building2 className="w-3 h-3 text-[var(--cobalt)] flex-shrink-0" />;
   }
   if (['road', 'street', 'highway', 'path'].includes(type) || category === 'highway') {
-    return <Navigation className="w-3 h-3 text-[var(--alert-green)] flex-shrink-0" />;
+    return <Navigation className="w-3 h-3 text-[var(--moss-positive)] flex-shrink-0" />;
   }
   if (['country', 'continent', 'state'].includes(type)) {
     return <Globe2 className="w-3 h-3 text-[var(--cobalt)] flex-shrink-0" />;
   }
   if (['city', 'town', 'village', 'municipality'].includes(type)) {
-    return <Landmark className="w-3 h-3 text-[#FF9500] flex-shrink-0" />;
+    return <Landmark className="w-3 h-3 text-[var(--amber-warning)] flex-shrink-0" />;
   }
   return <MapPin className="w-3 h-3 text-[var(--cobalt)] flex-shrink-0" />;
 }

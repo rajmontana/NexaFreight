@@ -39,12 +39,14 @@ type Bundle = {
   esg: AnalyticsEsgResponse | null;
 };
 
-const INK = '#16181D';
-const COBALT = '#2547C8';
-const HAIR = '#D4D5D0';
-const HAIR2 = '#E2E3DF';
-const MUTED = '#4B515D';
-const GHOST = '#797E8B';
+const INK = 'var(--ink)';
+const COBALT = 'var(--cobalt)';
+const HAIR = 'var(--border-hairline)';
+const HAIR2 = 'var(--paper-contrast)';
+const MUTED = 'var(--text-secondary)';
+const GHOST = 'var(--text-secondary)';
+const OXIDE = 'var(--oxide-risk)';
+const MOSS = 'var(--moss-positive)';
 
 /** One hairline ledger row: label · proportional bar · ₹ value (tabular). */
 function LedgerRow({ label, inr, frac, color }: { label: string; inr: number; frac: number; color: string }) {
@@ -240,7 +242,7 @@ function DemandForecastPanel() {
         </div>
       )}
       {state === 'error' && (
-        <div style={{ ...mono, fontSize: 10.5, letterSpacing: '0.1em', color: '#B42318', padding: '96px 0', textAlign: 'center' }}>
+        <div style={{ ...mono, fontSize: 10.5, letterSpacing: '0.1em', color: OXIDE, padding: '96px 0', textAlign: 'center' }}>
           MODEL FEED UNREACHABLE — RETRY FROM THE LEDGER
         </div>
       )}
@@ -428,8 +430,8 @@ export default function InsightsCharts() {
   const costLines: Array<[string, number, string]> = [
     ['FREIGHT', fin.freight, INK],
     ['BASE SHIPPING', fin.shipping, INK],
-    ['SLA PENALTY', fin.sla, fin.sla > 0 ? '#B42318' : INK],
-    ['DEMURRAGE', fin.demurrage, fin.demurrage > 0 ? '#B42318' : INK],
+    ['SLA PENALTY', fin.sla, fin.sla > 0 ? OXIDE : INK],
+    ['DEMURRAGE', fin.demurrage, fin.demurrage > 0 ? OXIDE : INK],
     ['CARBON', fin.carbon, INK],
   ];
   const byFinMode = new Map<string, { n: number; rev: number; cost: number; margin: number }>();
@@ -544,7 +546,7 @@ export default function InsightsCharts() {
                     label={fin.margin >= 0 ? 'MARGIN (DECIDED+EST)' : 'MARGIN DEFICIT'}
                     inr={usdToInr(fin.margin)}
                     frac={fin.revenue ? Math.abs(fin.margin) / fin.revenue : 0}
-                    color={fin.margin >= 0 ? '#027A48' : '#B42318'}
+                    color={fin.margin >= 0 ? MOSS : OXIDE}
                   />
                 </div>
               </div>
@@ -570,10 +572,10 @@ export default function InsightsCharts() {
                       <td style={{ padding: '5px 6px', fontWeight: 700, color: INK }}>{m.mode}</td>
                       <td style={{ padding: '5px 6px', color: MUTED, fontVariantNumeric: 'tabular-nums' }}>{m.n}</td>
                       <td style={{ padding: '5px 6px', color: INK, fontVariantNumeric: 'tabular-nums' }}>{formatInrCompact(usdToInr(m.rev))}</td>
-                      <td style={{ padding: '5px 6px', fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: m.margin >= 0 ? '#027A48' : '#B42318' }}>
+                      <td style={{ padding: '5px 6px', fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: m.margin >= 0 ? MOSS : OXIDE }}>
                         {formatInrCompact(usdToInr(m.margin))}
                       </td>
-                      <td style={{ padding: '5px 6px', fontVariantNumeric: 'tabular-nums', color: (m.pct ?? 0) >= 0 ? MUTED : '#B42318' }}>
+                      <td style={{ padding: '5px 6px', fontVariantNumeric: 'tabular-nums', color: (m.pct ?? 0) >= 0 ? MUTED : OXIDE }}>
                         {m.pct == null ? '—' : `${m.pct}%`}
                       </td>
                     </tr>
@@ -595,7 +597,7 @@ export default function InsightsCharts() {
                       {r.shipment_id.slice(0, 8).toUpperCase()}
                       <span style={{ color: GHOST, fontWeight: 400 }}> · {String(r.mode).toUpperCase()}</span>
                     </span>
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: (r.margin_usd || 0) >= 0 ? MUTED : '#B42318', fontVariantNumeric: 'tabular-nums' }}>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: (r.margin_usd || 0) >= 0 ? MUTED : OXIDE, fontVariantNumeric: 'tabular-nums' }}>
                       {formatInrCompact(usdToInr(r.margin_usd || 0))} · {r.margin_pct == null ? '—' : `${(r.margin_pct * 100).toFixed(1)}%`}
                     </span>
                   </div>

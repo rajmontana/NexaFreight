@@ -16,16 +16,16 @@ import { formatInrCompact, usdToInr } from '@/lib/format/inr';
 import LoadingGlobe from '@/components/art/LoadingGlobe';
 import { ProvenanceChip } from '@/components/ProvenanceBadge';
 
-// DESIGN.md functional print-ink semantics — exception tags ONLY.
-const RED = '#B42318';
-const AMBER = '#B54708';
-const GREEN = '#027A48';
-const COBALT = '#2547C8';
-const INK = '#16181D';
-const HAIR = '#D4D5D0';
-const HAIR2 = '#E2E3DF';
-const MUTED = '#4B515D';
-const GHOST = '#797E8B';
+// Chartroom functional print-ink semantics — exception tags ONLY.
+const RED = 'var(--oxide-risk)';
+const AMBER = 'var(--amber-warning)';
+const GREEN = 'var(--moss-positive)';
+const COBALT = 'var(--cobalt)';
+const INK = 'var(--ink)';
+const HAIR = 'var(--border-hairline)';
+const HAIR2 = 'var(--paper-contrast)';
+const MUTED = 'var(--text-secondary)';
+const GHOST = 'var(--text-secondary)';
 
 /** Never hang forever on a stalled/cold backend — 12s honest timeout. */
 function withTimeout<T>(p: Promise<T>, ms = 12000): Promise<T> {
@@ -187,8 +187,8 @@ export default function AlertFeed({
   const [alertStats, setAlertStats] = useState<{
     total: number;
     openCount: number;
-    totalExposure: number | null;
-  }>({ total: 0, openCount: 0, totalExposure: null });
+    openExposure: number | null;
+  }>({ total: 0, openCount: 0, openExposure: null });
   const [laneById, setLaneById] = useState<Map<string, ShipmentInfo>>(new Map());
   const [acking, setAcking] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -211,7 +211,7 @@ export default function AlertFeed({
       setAlertStats({
         total: alertRes.total ?? (alertRes.alerts?.length ?? 0),
         openCount: alertRes.open_count ?? (alertRes.alerts ?? []).filter((a) => a.status === 'OPEN').length,
-        totalExposure: alertRes.total_exposure_usd ?? null,
+        openExposure: alertRes.open_exposure_usd ?? null,
       });
       const m = new Map<string, ShipmentInfo>();
       for (const s of shipRes?.items ?? []) {
@@ -271,9 +271,11 @@ export default function AlertFeed({
 
   const exposureTotal = useMemo(
     () =>
-      alertStats.totalExposure ??
-      alerts.filter((a) => !a.acknowledged_by).reduce((s, a) => s + (a.financial_exposure || 0), 0),
-    [alerts, alertStats.totalExposure],
+      alertStats.openExposure ??
+      alerts
+        .filter((a) => a.status === 'OPEN' || (!a.status && !a.acknowledged_by))
+        .reduce((s, a) => s + (a.financial_exposure || 0), 0),
+    [alerts, alertStats.openExposure],
   );
 
   const filtered = useMemo(() => alerts.filter((a) => {
@@ -367,10 +369,10 @@ export default function AlertFeed({
         <div className="grid grid-cols-3" style={{ gap: 12, marginTop: 16 }}>
           <div style={{ border: `1px solid ${HAIR}`, background: 'var(--paper, #F6F7F4)', padding: '10px 12px' }}>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.12em', color: MUTED }}>OPEN ALERTS</div>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 26, fontWeight: 700, color: counts.CRITICAL > 0 ? RED : INK, lineHeight: 1.15 }}>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 26, fontWeight: 700, color: counts.CRITICAL > 0 ? RED : INK, lineHeight: 1.15, fontVariantNumeric: 'tabular-nums' }}>
               {alertStats.openCount || alerts.filter((a) => !a.acknowledged_by).length}
             </div>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.08em', color: GHOST }}>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.08em', color: GHOST, fontVariantNumeric: 'tabular-nums' }}>
               {counts.CRITICAL} CRITICAL IN VIEW ({alerts.length} OF {alertStats.total || alerts.length} LOADED)
             </div>
           </div>
@@ -533,10 +535,13 @@ export default function AlertFeed({
       )}
 
       {/* ── footer strip ── */}
-      <div style={{
-        borderTop: `1px solid ${HAIR}`, background: 'var(--bg-subtle, #ECEEE9)',
-        padding: '10px 18px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8,
-      }}>
+      <div
+        className="pl-[18px] pr-[18px] md:pr-56"
+        style={{
+          borderTop: `1px solid ${HAIR}`, background: 'var(--bg-subtle, #ECEEE9)',
+          paddingTop: 10, paddingBottom: 10, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+        }}
+      >
         <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, letterSpacing: '0.12em', color: MUTED }}>
           STREAMING: {filtered.length} OF {alertStats.total || counts.ALL} TOTAL ({alerts.length} LOADED · {alertStats.openCount} OPEN) // EVENT BUFFER NOMINAL
         </span>

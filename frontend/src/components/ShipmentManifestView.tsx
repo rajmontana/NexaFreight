@@ -161,7 +161,7 @@ export default function ShipmentManifestView({
             <h1 className="font-ui text-[18px] font-semibold tracking-tight text-[var(--ink)]">
               Shipment Manifest & Waybill Ledger
             </h1>
-            <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-[2px] bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--text-secondary)]">
+            <span className="font-mono text-[11px] tabular-nums px-1.5 py-0.5 rounded-[2px] bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--text-secondary)]">
               {total} TOTAL WAYBILLS
             </span>
           </div>
@@ -371,7 +371,7 @@ export default function ShipmentManifestView({
 
                     {/* 5. ETA Window */}
                     <td className="py-3 px-4">
-                      <div className="flex flex-col gap-0.5 font-mono text-[11px]">
+                      <div className="flex flex-col gap-0.5 font-mono text-[11px] tabular-nums">
                         <div className="flex items-center gap-1 text-[var(--ink)]">
                           <Clock className="w-3 h-3 text-[var(--text-secondary)]" />
                           <span className={isDelayed ? 'text-[var(--oxide-risk)] font-semibold' : ''}>
@@ -386,7 +386,7 @@ export default function ShipmentManifestView({
                           </span>
                         </div>
                         {shipment.strictest_sla_deadline && (
-                          <span className="text-[10px] text-[var(--text-secondary)]">
+                          <span className="text-[10px] text-[var(--text-secondary)] tabular-nums">
                             SLA: {new Date(shipment.strictest_sla_deadline).toLocaleDateString('en-GB', {
                               day: '2-digit',
                               month: 'short',
@@ -429,19 +429,19 @@ export default function ShipmentManifestView({
                               risk === 'HIGH'
                                 ? 'rgba(180, 69, 47, 0.08)'
                                 : risk === 'MEDIUM'
-                                ? 'rgba(217, 119, 6, 0.08)'
+                                ? 'rgba(181, 71, 8, 0.08)'
                                 : 'rgba(62, 107, 79, 0.08)',
                             borderColor:
                               risk === 'HIGH'
                                 ? 'var(--oxide-risk)'
                                 : risk === 'MEDIUM'
-                                ? '#D97706'
+                                ? 'var(--amber-warning)'
                                 : 'var(--moss-positive)',
                             color:
                               risk === 'HIGH'
                                 ? 'var(--oxide-risk)'
                                 : risk === 'MEDIUM'
-                                ? '#D97706'
+                                ? 'var(--amber-warning)'
                                 : 'var(--moss-positive)',
                           }}
                         >
@@ -483,9 +483,9 @@ export default function ShipmentManifestView({
         )}
       </div>
 
-      {/* Pagination Footer Strip */}
+      {/* Pagination Footer Strip — pr-56 clears fixed bottom-right Copilot pill */}
       <div
-        className="flex items-center justify-between px-6 py-2.5 border-t flex-shrink-0 font-mono text-[11px]"
+        className="flex flex-wrap items-center justify-between gap-2 pl-6 pr-6 md:pr-56 py-2.5 border-t flex-shrink-0 font-mono text-[11px] tabular-nums"
         style={{
           borderColor: 'var(--border-hairline)',
           backgroundColor: 'var(--bg-subtle)',

@@ -25,6 +25,9 @@
   --border-hairline: #D4D5D0;
   --text-secondary: #5A5D66;
   --bg-subtle: #FAFBF9;
+  --surface-bright: #FFFFFF;
+  --paper-contrast: #ECEEE9;
+  --amber-warning: #B54708;
 
   /* ── Typography ── */
   --font-ui: var(--font-archivo), 'Archivo', -apple-system, sans-serif;
@@ -833,7 +836,6 @@ button:disabled {
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-xs);
   padding: 6px 6px;
-  display: flex;
   gap: var(--spacing-xs);
   box-shadow: none;
 }

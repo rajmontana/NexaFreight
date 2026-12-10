@@ -97,7 +97,7 @@ class GroqAdapter:
             "User-Agent": "NexaFreight/1.0",
         }
 
-    async def complete(self, prompt: str) -> str | None:
+    async def complete(self, prompt: str, *, max_tokens: int = 1024) -> str | None:
         """Get a completion from Groq. Returns None on any error (never raises)."""
         if not self.available:
             return None
@@ -119,7 +119,7 @@ class GroqAdapter:
                     {"role": "user", "content": prompt},
                 ],
                 "temperature": 0.2,
-                "max_tokens": 512,
+                "max_tokens": max_tokens,
             }
 
             try:
@@ -198,7 +198,7 @@ class GroqAdapter:
                             {"role": "user", "content": prompt},
                         ],
                         "temperature": 0.0,
-                        "max_tokens": 512,
+                        "max_tokens": 1024,
                         "response_format": {
                             "type": "json_schema",
                             "json_schema": {
@@ -244,7 +244,7 @@ class GroqAdapter:
                             "model": fallback_model,
                             "messages": messages,
                             "temperature": 0.0,
-                            "max_tokens": 512,
+                            "max_tokens": 1024,
                             "response_format": {"type": "json_object"},
                         }
                         raw = await self._post_chat(client, payload)

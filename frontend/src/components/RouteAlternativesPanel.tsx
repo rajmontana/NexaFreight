@@ -60,17 +60,17 @@ const MODE_ICON: Record<string, string> = {
 };
 
 const MODE_COLOR: Record<string, string> = {
-  ROAD: '#2547C8',
-  RAIL: '#3E6B4F',
-  SEA: '#2547C8',
-  AIR: '#2547C8',
+  ROAD: 'var(--moss-positive)',
+  RAIL: 'var(--ink)',
+  SEA: 'var(--cobalt)',
+  AIR: 'var(--amber-warning)',
 };
 
 const PRIORITY_COLOR: Record<string, string> = {
-  CRITICAL: '#B4452F',
-  EXPRESS: '#8B3D28',
-  STANDARD: '#5A5D66',
-  ECONOMY: '#3E6B4F',
+  CRITICAL: 'var(--oxide-risk)',
+  EXPRESS: 'var(--amber-warning)',
+  STANDARD: 'var(--text-secondary)',
+  ECONOMY: 'var(--moss-positive)',
 };
 
 function fmtRupee(n: number | null | undefined): string {
@@ -95,6 +95,7 @@ function fmtPct(v: number): string {
 function ScoreBadge({ score }: { score: number }) {
   const pct = Math.round(score * 100);
   const color = pct >= 80 ? 'var(--moss-positive)' : pct >= 60 ? 'var(--text-secondary)' : 'var(--oxide-risk)';
+  const bg = pct >= 80 ? 'rgba(62, 107, 79, 0.1)' : pct >= 60 ? 'var(--bg-subtle)' : 'rgba(180, 69, 47, 0.1)';
   return (
     <span
       style={{
@@ -103,15 +104,17 @@ function ScoreBadge({ score }: { score: number }) {
         gap: 3,
         fontSize: 10,
         fontWeight: 700,
+        fontFamily: 'var(--font-mono)',
+        fontVariantNumeric: 'tabular-nums',
         padding: '2px 6px',
-        borderRadius: 4,
-        background: `${color}20`,
+        borderRadius: 2,
+        background: bg,
         color,
-        border: `1px solid ${color}40`,
+        border: `1px solid ${color}`,
       }}
     >
       {pct}
-      <span style={{ fontWeight: 400, opacity: 0.8 }}>score</span>
+      <span style={{ fontWeight: 400, opacity: 0.85 }}>score</span>
     </span>
   );
 }
@@ -135,7 +138,8 @@ function LegTimeline({ legs }: { legs: RouteLegKPI[] }) {
             <span
               style={{
                 fontSize: 9,
-                color: '#94A3B8',
+                fontFamily: 'var(--font-mono)',
+                color: 'var(--text-secondary)',
                 marginRight: 3,
                 whiteSpace: 'nowrap',
               }}
@@ -147,10 +151,10 @@ function LegTimeline({ legs }: { legs: RouteLegKPI[] }) {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: 2,
-              background: `${MODE_COLOR[leg.mode] ?? '#64748B'}22`,
-              border: `1px solid ${MODE_COLOR[leg.mode] ?? '#64748B'}55`,
-              borderRadius: 4,
+              gap: 3,
+              background: 'var(--bg-subtle)',
+              border: '1px solid var(--border-hairline)',
+              borderRadius: 2,
               padding: '1px 5px',
             }}
             title={`${leg.mode}: ${leg.from_locode || leg.from_node_id} → ${leg.to_locode || leg.to_node_id} · ${fmtH(leg.transit_h)} · ${fmtRupee(leg.cost_usd)} · CO₂ ${fmtCO2(leg.co2_kg)}`}
@@ -158,19 +162,21 @@ function LegTimeline({ legs }: { legs: RouteLegKPI[] }) {
             <span style={{ fontSize: 10 }}>{MODE_ICON[leg.mode] ?? '📦'}</span>
             <span
               style={{
-                fontSize: 8,
+                fontSize: 8.5,
                 fontWeight: 700,
-                color: MODE_COLOR[leg.mode] ?? '#CBD5E1',
+                fontFamily: 'var(--font-mono)',
+                color: MODE_COLOR[leg.mode] ?? 'var(--ink)',
               }}
             >
               {leg.mode}
             </span>
-            <span style={{ fontSize: 8, color: '#94A3B8' }}>{fmtH(leg.transit_h)}</span>
+            <span style={{ fontSize: 8.5, fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: 'var(--text-secondary)' }}>{fmtH(leg.transit_h)}</span>
           </div>
           <span
             style={{
               fontSize: 9,
-              color: '#94A3B8',
+              fontFamily: 'var(--font-mono)',
+              color: 'var(--text-secondary)',
               marginLeft: 3,
               whiteSpace: 'nowrap',
             }}
@@ -192,17 +198,18 @@ function PlanCard({
   expanded: boolean;
   onToggle: () => void;
 }) {
+  const priorityColor = PRIORITY_COLOR[plan.priority] ?? 'var(--text-secondary)';
   return (
     <article
       style={{
         border: plan.recommended
-          ? '1px solid rgba(52,211,153,0.5)'
-          : '1px solid rgba(148,163,184,0.2)',
-        borderRadius: 8,
+          ? '1px solid var(--cobalt)'
+          : '1px solid var(--border-hairline)',
+        borderRadius: 3,
         padding: '8px 10px',
         background: plan.recommended
-          ? 'rgba(16,185,129,0.06)'
-          : 'rgba(15,23,42,0.45)',
+          ? 'var(--surface-bright)'
+          : 'var(--paper)',
         cursor: 'pointer',
         transition: 'border-color 0.15s ease',
       }}
@@ -217,18 +224,19 @@ function PlanCard({
           flexWrap: 'wrap',
         }}
       >
-        <span style={{ fontSize: 11, fontWeight: 700, color: '#E2E8F0', minWidth: 48 }}>
+        <span style={{ fontSize: 11, fontWeight: 700, fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: 'var(--ink)', minWidth: 48 }}>
           #{plan.rank}
           {plan.recommended && (
             <span
               style={{
                 marginLeft: 5,
-                fontSize: 8,
-                fontWeight: 800,
+                fontSize: 8.5,
+                fontWeight: 700,
                 padding: '1px 5px',
-                borderRadius: 3,
-                background: 'rgba(52,211,153,0.25)',
-                color: '#34D399',
+                borderRadius: 2,
+                background: 'rgba(62, 107, 79, 0.12)',
+                border: '1px solid var(--moss-positive)',
+                color: 'var(--moss-positive)',
               }}
             >
               REC
@@ -244,11 +252,12 @@ function PlanCard({
           <span
             style={{
               fontSize: 9,
+              fontFamily: 'var(--font-mono)',
               padding: '1px 5px',
-              borderRadius: 3,
-              background: `${PRIORITY_COLOR[plan.priority] ?? '#94A3B8'}18`,
-              color: PRIORITY_COLOR[plan.priority] ?? '#94A3B8',
-              border: `1px solid ${PRIORITY_COLOR[plan.priority] ?? '#94A3B8'}40`,
+              borderRadius: 2,
+              background: 'var(--bg-subtle)',
+              color: priorityColor,
+              border: '1px solid var(--border-hairline)',
               fontWeight: 600,
             }}
           >
@@ -283,12 +292,13 @@ function PlanCard({
 
       {/* ── Expanded rationale + leg table ── */}
       {expanded && (
-        <div style={{ marginTop: 8 }}>
+        <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border-hairline)' }}>
           <p
             style={{
-              fontSize: 10,
-              color: '#94A3B8',
-              margin: '0 0 6px',
+              fontSize: 11,
+              fontFamily: 'var(--font-ui)',
+              color: 'var(--text-secondary)',
+              margin: '0 0 8px',
               lineHeight: 1.5,
             }}
           >
@@ -296,74 +306,78 @@ function PlanCard({
           </p>
 
           {/* Leg detail table */}
-          <table
-            style={{
-              width: '100%',
-              borderCollapse: 'collapse',
-              fontSize: 9,
-            }}
-          >
-            <thead>
-              <tr style={{ color: '#64748B', borderBottom: '1px solid rgba(148,163,184,0.15)' }}>
-                {['#', 'Mode', 'From', 'To', 'Depart', 'Arrive', 'h', 'Cost', 'CO₂', 'P(ok)', 'Prov'].map(
-                  (h) => (
-                    <th key={h} style={{ textAlign: 'left', padding: '2px 4px', fontWeight: 500 }}>
-                      {h}
-                    </th>
-                  ),
-                )}
-              </tr>
-            </thead>
-            <tbody>
-              {plan.legs.map((leg) => (
-                <tr
-                  key={leg.sequence}
-                  style={{ borderBottom: '1px solid rgba(148,163,184,0.08)', color: '#CBD5E1' }}
-                >
-                  <td style={{ padding: '2px 4px' }}>{leg.sequence}</td>
-                  <td style={{ padding: '2px 4px' }}>
-                    <span style={{ color: MODE_COLOR[leg.mode] ?? '#E2E8F0' }}>
-                      {MODE_ICON[leg.mode] ?? ''} {leg.mode}
-                    </span>
-                  </td>
-                  <td style={{ padding: '2px 4px', color: '#94A3B8' }}>
-                    {leg.from_locode || `N${leg.from_node_id}`}
-                  </td>
-                  <td style={{ padding: '2px 4px', color: '#94A3B8' }}>
-                    {leg.to_locode || `N${leg.to_node_id}`}
-                  </td>
-                  <td style={{ padding: '2px 4px' }}>
-                    {new Date(leg.departure_at).toLocaleString(undefined, {
-                      month: 'short',
-                      day: 'numeric',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </td>
-                  <td style={{ padding: '2px 4px' }}>
-                    {new Date(leg.arrival_at).toLocaleString(undefined, {
-                      month: 'short',
-                      day: 'numeric',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </td>
-                  <td style={{ padding: '2px 4px', color: 'var(--text-secondary)' }}>{fmtH(leg.transit_h)}</td>
-                  <td style={{ padding: '2px 4px', color: 'var(--ink)', fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}>{fmtRupee(leg.cost_usd)}</td>
-                  <td style={{ padding: '2px 4px', color: 'var(--moss-positive)' }}>{fmtCO2(leg.co2_kg)}</td>
-                  <td style={{ padding: '2px 4px', color: 'var(--cobalt)' }}>
-                    {fmtPct(leg.reliability)}
-                  </td>
-                  <td style={{ padding: '2px 4px' }}>
-                    <ProvenanceBadge
-                      provenance={leg.provenance as 'SIMULATED' | 'DERIVED' | 'LIVE' | 'REPLAY' | 'POLICY'}
-                      size="xs"
-                    />
-                  </td>
+          <div style={{ overflowX: 'auto' }}>
+            <table
+              style={{
+                width: '100%',
+                borderCollapse: 'collapse',
+                fontSize: 9.5,
+                fontFamily: 'var(--font-mono)',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              <thead>
+                <tr style={{ color: 'var(--text-secondary)', background: 'var(--bg-subtle)', borderBottom: '1px solid var(--border-hairline)' }}>
+                  {['#', 'Mode', 'From', 'To', 'Depart', 'Arrive', 'h', 'Cost', 'CO₂', 'P(ok)', 'Prov'].map(
+                    (h) => (
+                      <th key={h} style={{ textAlign: 'left', padding: '4px 4px', fontWeight: 600 }}>
+                        {h}
+                      </th>
+                    ),
+                  )}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {plan.legs.map((leg) => (
+                  <tr
+                    key={leg.sequence}
+                    style={{ borderBottom: '1px solid var(--border-hairline)', color: 'var(--ink)' }}
+                  >
+                    <td style={{ padding: '4px 4px', color: 'var(--text-secondary)' }}>{leg.sequence}</td>
+                    <td style={{ padding: '4px 4px' }}>
+                      <span style={{ color: MODE_COLOR[leg.mode] ?? 'var(--ink)', fontWeight: 600 }}>
+                        {MODE_ICON[leg.mode] ?? ''} {leg.mode}
+                      </span>
+                    </td>
+                    <td style={{ padding: '4px 4px', color: 'var(--ink)', fontWeight: 600 }}>
+                      {leg.from_locode || `N${leg.from_node_id}`}
+                    </td>
+                    <td style={{ padding: '4px 4px', color: 'var(--ink)', fontWeight: 600 }}>
+                      {leg.to_locode || `N${leg.to_node_id}`}
+                    </td>
+                    <td style={{ padding: '4px 4px', color: 'var(--text-secondary)' }}>
+                      {new Date(leg.departure_at).toLocaleString(undefined, {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </td>
+                    <td style={{ padding: '4px 4px', color: 'var(--text-secondary)' }}>
+                      {new Date(leg.arrival_at).toLocaleString(undefined, {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </td>
+                    <td style={{ padding: '4px 4px', color: 'var(--text-secondary)' }}>{fmtH(leg.transit_h)}</td>
+                    <td style={{ padding: '4px 4px', color: 'var(--ink)', fontWeight: 600 }}>{fmtRupee(leg.cost_usd)}</td>
+                    <td style={{ padding: '4px 4px', color: 'var(--moss-positive)' }}>{fmtCO2(leg.co2_kg)}</td>
+                    <td style={{ padding: '4px 4px', color: 'var(--cobalt)' }}>
+                      {fmtPct(leg.reliability)}
+                    </td>
+                    <td style={{ padding: '4px 4px' }}>
+                      <ProvenanceBadge
+                        provenance={leg.provenance as 'SIMULATED' | 'DERIVED' | 'LIVE' | 'REPLAY' | 'POLICY'}
+                        size="xs"
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </article>
@@ -431,7 +445,7 @@ export default function RouteAlternativesPanel({
           justifyContent: 'space-between',
         }}
       >
-        <span style={{ fontSize: 12, fontWeight: 700, color: '#E2E8F0' }}>Route Alternatives</span>
+        <span style={{ fontSize: 12, fontWeight: 700, fontFamily: 'var(--font-ui)', color: 'var(--ink)' }}>Route Alternatives</span>
         <ProvenanceBadge provenance="DERIVED" size="xs" title="Planner KPIs: DERIVED (computed) or SIMULATED (seeded schedules)" />
       </div>
 
@@ -443,13 +457,14 @@ export default function RouteAlternativesPanel({
               key={pt || 'ALL'}
               onClick={() => setPlanTypeFilter(pt)}
               style={{
-                fontSize: 9,
-                fontWeight: planTypeFilter === pt ? 700 : 400,
+                fontSize: 9.5,
+                fontFamily: 'var(--font-mono)',
+                fontWeight: planTypeFilter === pt ? 700 : 500,
                 padding: '2px 8px',
-                borderRadius: 4,
-                background: planTypeFilter === pt ? 'rgba(99,102,241,0.3)' : 'transparent',
-                border: '1px solid rgba(148,163,184,0.2)',
-                color: planTypeFilter === pt ? '#A5B4FC' : '#64748B',
+                borderRadius: 2,
+                background: planTypeFilter === pt ? 'var(--cobalt)' : 'var(--paper)',
+                border: planTypeFilter === pt ? '1px solid var(--cobalt)' : '1px solid var(--border-hairline)',
+                color: planTypeFilter === pt ? '#FFFFFF' : 'var(--text-secondary)',
                 cursor: 'pointer',
               }}
             >
@@ -464,9 +479,9 @@ export default function RouteAlternativesPanel({
         <div
           style={{
             fontSize: 11,
-            color: '#94A3B8',
+            fontFamily: 'var(--font-mono)',
+            color: 'var(--text-secondary)',
             padding: '8px 0',
-            animation: 'pulse 1.5s ease infinite',
           }}
         >
           Computing route alternatives…
@@ -474,13 +489,13 @@ export default function RouteAlternativesPanel({
       )}
 
       {error && !loading && (
-        <div role="alert" style={{ fontSize: 11, color: '#FCA5A5' }}>
+        <div role="alert" style={{ fontSize: 11, fontFamily: 'var(--font-ui)', color: 'var(--oxide-risk)' }}>
           {error}
         </div>
       )}
 
       {!loading && !error && plans.length === 0 && (
-        <div style={{ fontSize: 11, color: '#64748B', padding: '8px 0' }}>
+        <div style={{ fontSize: 11, fontFamily: 'var(--font-ui)', color: 'var(--text-secondary)', padding: '8px 0' }}>
           No route plans available for this shipment. Use the plan endpoint to generate alternatives.
         </div>
       )}

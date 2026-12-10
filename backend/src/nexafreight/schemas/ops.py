@@ -85,6 +85,7 @@ class AlertsResponse(BaseModel):
     total: int = 0
     open_count: int = 0
     total_exposure_usd: float = 0.0
+    open_exposure_usd: float = 0.0
 
 
 class AcknowledgeRequest(BaseModel):

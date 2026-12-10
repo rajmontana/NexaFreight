@@ -33,9 +33,8 @@ const MAP_DEFAULTS: MapPalette = {
 
 import { getPorts, getWarehouses, getAllRoutes, getShipmentDetail, getAlerts, type PositionReport } from '@/lib/nexafreight';
 import { useSSEPositions } from '@/hooks/useSSEPositions';
-import { getProvenanceBadgeHtml } from '@/components/ProvenanceBadge';
-import { freightMarkerHtml, freightNodeHtml, CHARTROOM, type MarkerState } from '@/lib/map/freightMarkers';
-import { waybillCard, waybillAction, waybillLoading, provenanceChip, esc as wesc, type WaybillRow } from '@/lib/map/waybill';
+import { ASSET_PALETTE, drawFreightAssetIcon, CHARTROOM, type FreightAsset } from '@/lib/map/freightMarkers';
+import { waybillCard, waybillLoading, type WaybillRow } from '@/lib/map/waybill';
 
 /** The catalogue fields the satellite layer and its popup actually read. */
 interface SatelliteRow {
@@ -232,18 +231,6 @@ function kindLabel(mode: string): string {
   }
 }
 
-function getAssetMarkerSvg(
-  assetType: 'VESSEL' | 'TRUCK' | 'FLIGHT' | 'TRAIN',
-  heading: number,
-  _speed?: number | null,
-  state: MarkerState = 'nominal',
-  size = 26,
-): string {
-  // Chartroom: flat cobalt body, hairline ink ring, no glow. Mode is carried
-  // by the silhouette, SLA state by the ring treatment.
-  return freightMarkerHtml(assetType, heading, state, size);
-}
-
 /**
  * Calculates initial compass bearing from (lng1, lat1) to (lng2, lat2) in degrees [0, 360).
  * 0 = North, 90 = East, 180 = South, 270 = West.
@@ -256,16 +243,6 @@ function calculateBearing(lng1: number, lat1: number, lng2: number, lat2: number
   const x = Math.cos(lat1Rad) * Math.sin(lat2Rad) - Math.sin(lat1Rad) * Math.cos(lat2Rad) * Math.cos(dLng);
   const brng = (Math.atan2(y, x) * 180) / Math.PI;
   return (brng + 360) % 360;
-}
-
-/**
- * Computes shortest angular path so CSS rotation doesn't spin 340 degrees across the 0/360 boundary.
- */
-function shortestAngle(current: number, target: number): number {
-  let diff = (target - current) % 360;
-  if (diff > 180) diff -= 360;
-  if (diff < -180) diff += 360;
-  return current + diff;
 }
 
 /**
@@ -374,24 +351,20 @@ function projectPointToLineFeatures(
   return bestFeat ? { snappedCoords: bestPt, bearing: bestBearing, feature: bestFeat } : null;
 }
 
-interface LiveMarkerRecord {
-  marker: maplibregl.Marker;
-  el: HTMLElement;
-  innerEl: HTMLElement;
-  badgeEl?: HTMLElement;
-  animId?: number;
-  currentCoords: [number, number]; // [lng, lat]
-  targetCoords: [number, number];  // [lng, lat]
-  currentHeading: number;
-  assetType: 'VESSEL' | 'TRUCK' | 'FLIGHT' | 'TRAIN';
-  assetId: string;
-  latestPos?: PositionReport;
+interface ProjectionCacheEntry {
+  rawLng: number;
+  rawLat: number;
+  snappedLng: number;
+  snappedLat: number;
+  bearing: number;
+  matchedFeature?: any;
 }
 
 function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, projection = 'globe', mapStyle = 'dark', demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {} }: GlobeMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
+  const hoverPopupRef = useRef<maplibregl.Popup | null>(null);
   const [mapReady, setMapReady] = useState(false);
   /**
    * What the map's own layers draw with, mirrored out of the `--map-*` custom
@@ -415,7 +388,12 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
   const routesFeaturesRef = useRef<any[]>([]);
   const seaRoutesRef = useRef<any[]>([]);
   const [routesLoadedVer, setRoutesLoadedVer] = useState(0);
-  const liveMarkersRef = useRef<Map<string, LiveMarkerRecord>>(new Map());
+  const livePositionsByIdRef = useRef<Map<string, { pos: PositionReport; coords: [number, number]; assetType: FreightAsset }>>(new Map());
+  const latestSSEPositionsRef = useRef<Record<string, PositionReport>>({});
+  const projectionCacheRef = useRef<Map<string, ProjectionCacheEntry>>(new Map());
+  const liveRafRef = useRef<number | null>(null);
+  const activeLayersRef = useRef(activeLayers);
+  activeLayersRef.current = activeLayers;
   const allPortsFeaturesRef = useRef<any[]>([]);
   const entityCountsRef = useRef({ ports: 0, warehouses: 0, routes: 0, disruptions: 0, moving: 0 });
   const lastReportedTotalRef = useRef(-1);
@@ -478,11 +456,29 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
 
   const showPopup = useCallback((coords: [number, number], html: string) => {
     if (!mapRef.current) return;
+    hoverPopupRef.current?.remove();
     popupRef.current?.remove();
     popupRef.current = new maplibregl.Popup({ closeButton: true, maxWidth: '420px', offset: 14 })
       .setLngLat(coords)
       .setHTML(html)
       .addTo(mapRef.current);
+  }, []);
+
+  const showHoverTooltip = useCallback((coords: [number, number], html: string) => {
+    if (!mapRef.current) return;
+    if (!hoverPopupRef.current) {
+      hoverPopupRef.current = new maplibregl.Popup({
+        closeButton: false,
+        closeOnClick: false,
+        maxWidth: '280px',
+        offset: 12,
+      });
+    }
+    hoverPopupRef.current.setLngLat(coords).setHTML(html).addTo(mapRef.current);
+  }, []);
+
+  const hideHoverTooltip = useCallback(() => {
+    hoverPopupRef.current?.remove();
   }, []);
 
   const openShipmentInspector = useCallback(async (
@@ -500,7 +496,6 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
   ) => {
     if (!mapRef.current) return;
     const mode = opts?.mode || 'SEA';
-    const modeColor = mode === 'SEA' ? '#2547C8' : mode === 'AIR' ? '#B54708' : mode === 'ROAD' ? '#027A48' : '#4B515D';
     const refNumber = `NF-${String(shipmentId || '').slice(0, 8).toUpperCase()}`;
     const prov = opts?.provenance || opts?.telemetry?.provenance;
 
@@ -532,7 +527,6 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
       const legsCount = detail.legs?.length ?? 0;
       const onTimeOrders = detail.orders?.filter(o => o.sla_status === 'ON_TIME').length ?? 0;
       const lateOrders = detail.orders?.filter(o => o.sla_status === 'LATE').length ?? 0;
-      const statusCol = detail.status === 'DELIVERED' ? '#027A48' : detail.status === 'DELAYED' ? '#B42318' : '#B54708';
 
       const rows: WaybillRow[] = [
         { label: 'status', value: String(detail.status ?? '—') },
@@ -595,7 +589,6 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
   ) => {
     const assetId = String(pos.asset_id ?? '');
     const mode = normType === 'VESSEL' ? 'SEA' : normType === 'TRUCK' ? 'ROAD' : normType === 'TRAIN' ? 'RAIL' : 'AIR';
-    const modeColor = mode === 'SEA' ? '#2547C8' : mode === 'AIR' ? '#B54708' : mode === 'RAIL' ? '#4B515D' : '#027A48';
 
     // 1. Cross-reference shipment ID
     let shipmentId: string | null = (pos as any).shipment_id || null;
@@ -692,17 +685,41 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
     map.addImage(id, { width: size, height: size, data: new Uint8Array(ctx.getImageData(0, 0, size, size).data) });
   }, []);
 
-  const createTruckIcon = useCallback((map: maplibregl.Map, id: string, color: string = '#027A48', size: number = 28) => {
+  const createLiveAssetImages = useCallback((map: maplibregl.Map) => {
+    const assets: Array<{ id: string; asset: FreightAsset }> = [
+      { id: 'live-vessel', asset: 'VESSEL' },
+      { id: 'live-truck', asset: 'TRUCK' },
+      { id: 'live-flight', asset: 'FLIGHT' },
+      { id: 'live-train', asset: 'TRAIN' },
+    ];
+    const size = 32;
+    for (const { id, asset } of assets) {
+      if (map.hasImage(id)) continue;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      drawFreightAssetIcon(ctx, asset, size);
+      map.addImage(id, {
+        width: size,
+        height: size,
+        data: new Uint8Array(ctx.getImageData(0, 0, size, size).data),
+      });
+    }
+  }, []);
+
+  const createTruckIcon = useCallback((map: maplibregl.Map, id: string, color: string = ASSET_PALETTE.TRUCK.fill, size: number = 26) => {
     if (map.hasImage(id)) return;
     const canvas = document.createElement('canvas');
     canvas.width = size; canvas.height = size;
     const ctx = canvas.getContext('2d')!;
     const cx = size / 2, cy = size / 2;
 
-    // Dark badge background with emerald border
-    ctx.fillStyle = '#16181D';
+    // Light-Paper Chartroom tile with hairline border
+    ctx.fillStyle = CHARTROOM.paper;
     ctx.beginPath();
-    ctx.roundRect(1, 1, size - 2, size - 2, 4);
+    ctx.roundRect(1, 1, size - 2, size - 2, 3);
     ctx.fill();
     ctx.lineWidth = 1.2;
     ctx.strokeStyle = color;
@@ -710,260 +727,181 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
 
     // 53ft intermodal container box
     ctx.fillStyle = color;
-    ctx.fillRect(cx - 9, cy - 4, 12, 8);
-
-    // Corrugated container panel ribs
-    ctx.strokeStyle = '#F6F7F4';
-    ctx.lineWidth = 0.6;
-    for (let x = cx - 7; x <= cx + 1; x += 2) {
-      ctx.beginPath();
-      ctx.moveTo(x, cy - 3.5); ctx.lineTo(x, cy + 3.5);
-      ctx.stroke();
-    }
+    ctx.fillRect(cx - 8, cy - 3.5, 11, 7);
 
     // Semi-tractor cab
-    ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.moveTo(cx + 4, cy - 4);
-    ctx.lineTo(cx + 7, cy - 4);
-    ctx.lineTo(cx + 9.5, cy - 1);
-    ctx.lineTo(cx + 9.5, cy + 4);
-    ctx.lineTo(cx + 4, cy + 4);
+    ctx.moveTo(cx + 3.5, cy - 3.5);
+    ctx.lineTo(cx + 6.5, cy - 3.5);
+    ctx.lineTo(cx + 8.5, cy - 1);
+    ctx.lineTo(cx + 8.5, cy + 3.5);
+    ctx.lineTo(cx + 3.5, cy + 3.5);
     ctx.closePath();
     ctx.fill();
 
     // Windshield
-    ctx.fillStyle = '#F6F7F4';
-    ctx.fillRect(cx + 6, cy - 3, 2.5, 2.5);
+    ctx.fillStyle = CHARTROOM.paper;
+    ctx.fillRect(cx + 5.2, cy - 2.5, 2.2, 2.2);
 
     // Wheels
-    ctx.fillStyle = '#0F172A';
-    ctx.strokeStyle = '#D4D5D0';
-    ctx.lineWidth = 0.6;
-    const wheels = [cx - 7, cx - 3, cx + 7];
-    wheels.forEach(wx => {
+    ctx.fillStyle = CHARTROOM.ink;
+    for (const wx of [cx - 6, cx - 2.5, cx + 6]) {
       ctx.beginPath();
-      ctx.arc(wx, cy + 5, 2, 0, Math.PI * 2);
+      ctx.arc(wx, cy + 4.5, 1.7, 0, Math.PI * 2);
       ctx.fill();
-      ctx.stroke();
-    });
+    }
 
     map.addImage(id, { width: size, height: size, data: new Uint8Array(ctx.getImageData(0, 0, size, size).data) });
   }, []);
 
-  const createWarehouseIcon = useCallback((map: maplibregl.Map, id: string, color: string = '#2547C8', size: number = 28) => {
+  const createWarehouseIcon = useCallback((map: maplibregl.Map, id: string, color: string = ASSET_PALETTE.VESSEL.fill, size: number = 24) => {
     if (map.hasImage(id)) return;
     const canvas = document.createElement('canvas');
     canvas.width = size; canvas.height = size;
     const ctx = canvas.getContext('2d')!;
     const cx = size / 2, cy = size / 2;
 
-    // Outer tile: Chartroom paper/dark badge with hairline border
-    ctx.fillStyle = '#16181D';
+    // Outer tile: Light-Paper Chartroom badge with hairline border
+    ctx.fillStyle = CHARTROOM.paper;
     ctx.beginPath();
-    ctx.roundRect(1, 1, size - 2, size - 2, 4);
+    ctx.roundRect(1, 1, size - 2, size - 2, 2);
     ctx.fill();
-    ctx.lineWidth = 1.2;
-    ctx.strokeStyle = '#D4D5D0';
+    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = CHARTROOM.hairline;
     ctx.stroke();
 
-    // Symmetrical warehouse roofline with industrial gables
+    // Symmetrical warehouse silhouette
     ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.moveTo(cx - 9, cy - 2);
-    ctx.lineTo(cx, cy - 8);
-    ctx.lineTo(cx + 9, cy - 2);
-    ctx.lineTo(cx + 9, cy + 9);
-    ctx.lineTo(cx - 9, cy + 9);
+    ctx.moveTo(cx - 7.5, cy - 1.5);
+    ctx.lineTo(cx, cy - 6.5);
+    ctx.lineTo(cx + 7.5, cy - 1.5);
+    ctx.lineTo(cx + 7.5, cy + 7.5);
+    ctx.lineTo(cx - 7.5, cy + 7.5);
     ctx.closePath();
     ctx.fill();
 
-    // 3 roll-up loading dock bay doors
-    ctx.fillStyle = '#F6F7F4';
-    ctx.fillRect(cx - 7, cy + 2, 3.5, 7);
-    ctx.fillRect(cx - 1.75, cy + 2, 3.5, 7);
-    ctx.fillRect(cx + 3.5, cy + 2, 3.5, 7);
-
-    // Roll-up door slat horizontal ribs
-    ctx.strokeStyle = '#16181D';
-    ctx.lineWidth = 0.6;
-    for (let y = cy + 4; y <= cy + 8; y += 2) {
-      ctx.beginPath();
-      ctx.moveTo(cx - 7, y); ctx.lineTo(cx - 3.5, y);
-      ctx.moveTo(cx - 1.75, y); ctx.lineTo(cx + 1.75, y);
-      ctx.moveTo(cx + 3.5, y); ctx.lineTo(cx + 7, y);
-      ctx.stroke();
-    }
-
-    // Overhead crane / gantry beam
-    ctx.fillStyle = '#F6F7F4';
-    ctx.fillRect(cx - 8, cy - 3, 16, 1.2);
+    // Bay doors cutout
+    ctx.fillStyle = CHARTROOM.paper;
+    ctx.fillRect(cx - 5.5, cy + 2, 2.8, 5.5);
+    ctx.fillRect(cx - 1.4, cy + 2, 2.8, 5.5);
+    ctx.fillRect(cx + 2.7, cy + 2, 2.8, 5.5);
 
     map.addImage(id, { width: size, height: size, data: new Uint8Array(ctx.getImageData(0, 0, size, size).data) });
   }, []);
 
-  const createICDIcon = useCallback((map: maplibregl.Map, id: string, color: string = '#475569', size: number = 28) => {
+  const createICDIcon = useCallback((map: maplibregl.Map, id: string, color: string = ASSET_PALETTE.TRAIN.fill, size: number = 24) => {
     if (map.hasImage(id)) return;
     const canvas = document.createElement('canvas');
     canvas.width = size; canvas.height = size;
     const ctx = canvas.getContext('2d')!;
     const cx = size / 2, cy = size / 2;
 
-    // Dark badge background with steel rail border
-    ctx.fillStyle = '#16181D';
+    ctx.fillStyle = CHARTROOM.paper;
     ctx.beginPath();
-    ctx.roundRect(1, 1, size - 2, size - 2, 4);
+    ctx.roundRect(1, 1, size - 2, size - 2, 2);
     ctx.fill();
-    ctx.lineWidth = 1.2;
-    ctx.strokeStyle = '#94A3B8';
-    ctx.stroke();
-
-    // Intermodal rail container crane / gantry frame
-    ctx.strokeStyle = '#64748B';
-    ctx.lineWidth = 1.2;
-    ctx.strokeRect(cx - 8, cy - 8, 16, 11);
-
-    // Gantry top rail
-    ctx.fillStyle = '#94A3B8';
-    ctx.fillRect(cx - 9, cy - 9, 18, 2);
-
-    // Suspended intermodal shipping container
-    ctx.fillStyle = '#2547C8';
-    ctx.fillRect(cx - 5.5, cy - 5, 11, 6.5);
-    ctx.strokeStyle = '#F6F7F4';
-    ctx.lineWidth = 0.5;
-    ctx.strokeRect(cx - 5.5, cy - 5, 11, 6.5);
-
-    // Railway tracks and cross-ties at the base
-    ctx.strokeStyle = '#D4D5D0';
-    ctx.lineWidth = 1;
-    // Cross-ties
-    for (let x = cx - 8; x <= cx + 8; x += 3.5) {
-      ctx.beginPath();
-      ctx.moveTo(x, cy + 5.5);
-      ctx.lineTo(x, cy + 9.5);
-      ctx.stroke();
-    }
-    // Rails
-    ctx.strokeStyle = '#CBD5E1';
-    ctx.lineWidth = 0.8;
-    ctx.beginPath();
-    ctx.moveTo(cx - 9, cy + 6.5);
-    ctx.lineTo(cx + 9, cy + 6.5);
-    ctx.moveTo(cx - 9, cy + 8.5);
-    ctx.lineTo(cx + 9, cy + 8.5);
-    ctx.stroke();
-
-    map.addImage(id, { width: size, height: size, data: new Uint8Array(ctx.getImageData(0, 0, size, size).data) });
-  }, []);
-
-  const createAirportIcon = useCallback((map: maplibregl.Map, id: string, color: string = '#D97706', size: number = 28) => {
-    if (map.hasImage(id)) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = size; canvas.height = size;
-    const ctx = canvas.getContext('2d')!;
-    const cx = size / 2, cy = size / 2;
-
-    // Dark badge background with aviation amber border
-    ctx.fillStyle = '#16181D';
-    ctx.beginPath();
-    ctx.roundRect(1, 1, size - 2, size - 2, 4);
-    ctx.fill();
-    ctx.lineWidth = 1.2;
-    ctx.strokeStyle = '#F59E0B';
-    ctx.stroke();
-
-    // Airport runway intersection cross lines
-    ctx.strokeStyle = 'rgba(246, 247, 244, 0.35)';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(cx - 8, cy - 8); ctx.lineTo(cx + 8, cy + 8);
-    ctx.moveTo(cx + 8, cy - 8); ctx.lineTo(cx - 8, cy + 8);
-    ctx.stroke();
-
-    // Swept-wing cargo jet silhouette
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - 8);
-    ctx.lineTo(cx + 1.5, cy - 4);
-    ctx.lineTo(cx + 9, cy + 1);
-    ctx.lineTo(cx + 9, cy + 3);
-    ctx.lineTo(cx + 2, cy);
-    ctx.lineTo(cx + 1.8, cy + 5);
-    ctx.lineTo(cx + 5, cy + 7);
-    ctx.lineTo(cx + 5, cy + 8.5);
-    ctx.lineTo(cx, cy + 7.5);
-    ctx.lineTo(cx - 5, cy + 8.5);
-    ctx.lineTo(cx - 5, cy + 7);
-    ctx.lineTo(cx - 1.8, cy + 5);
-    ctx.lineTo(cx - 2, cy);
-    ctx.lineTo(cx - 9, cy + 3);
-    ctx.lineTo(cx - 9, cy + 1);
-    ctx.lineTo(cx - 1.5, cy - 4);
-    ctx.closePath();
-    ctx.fill();
-
-    // Jet cockpit window
-    ctx.fillStyle = '#F6F7F4';
-    ctx.fillRect(cx - 0.75, cy - 6, 1.5, 1.5);
-
-    map.addImage(id, { width: size, height: size, data: new Uint8Array(ctx.getImageData(0, 0, size, size).data) });
-  }, []);
-
-  const createPortIcon = useCallback((map: maplibregl.Map, id: string, color: string = '#2547C8', size: number = 28) => {
-    if (map.hasImage(id)) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = size; canvas.height = size;
-    const ctx = canvas.getContext('2d')!;
-    const cx = size / 2, cy = size / 2;
-
-    // Dark badge background with maritime cobalt border
-    ctx.fillStyle = '#16181D';
-    ctx.beginPath();
-    ctx.roundRect(1, 1, size - 2, size - 2, 4);
-    ctx.fill();
-    ctx.lineWidth = 1.2;
+    ctx.lineWidth = 1.1;
     ctx.strokeStyle = color;
+    ctx.stroke();
+
+    // Gantry frame + container
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(cx - 6.5, cy - 6.5, 13, 9);
+    ctx.fillStyle = ASSET_PALETTE.VESSEL.fill;
+    ctx.fillRect(cx - 4.5, cy - 4, 9, 5);
+
+    // Rail tracks at base
+    ctx.strokeStyle = CHARTROOM.ink;
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.moveTo(cx - 7, cy + 5.2);
+    ctx.lineTo(cx + 7, cy + 5.2);
+    ctx.moveTo(cx - 7, cy + 7.2);
+    ctx.lineTo(cx + 7, cy + 7.2);
+    ctx.stroke();
+
+    map.addImage(id, { width: size, height: size, data: new Uint8Array(ctx.getImageData(0, 0, size, size).data) });
+  }, []);
+
+  const createAirportIcon = useCallback((map: maplibregl.Map, id: string, color: string = ASSET_PALETTE.FLIGHT.fill, size: number = 24) => {
+    if (map.hasImage(id)) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = size; canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const cx = size / 2, cy = size / 2;
+
+    ctx.fillStyle = CHARTROOM.paper;
+    ctx.beginPath();
+    ctx.roundRect(1, 1, size - 2, size - 2, 2);
+    ctx.fill();
+    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+
+    // Swept-wing cargo jet
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 7);
+    ctx.lineTo(cx + 1.3, cy - 3.5);
+    ctx.lineTo(cx + 7.5, cy + 1);
+    ctx.lineTo(cx + 7.5, cy + 2.6);
+    ctx.lineTo(cx + 1.6, cy);
+    ctx.lineTo(cx + 1.5, cy + 4.5);
+    ctx.lineTo(cx + 4.2, cy + 6.2);
+    ctx.lineTo(cx + 4.2, cy + 7.4);
+    ctx.lineTo(cx, cy + 6.5);
+    ctx.lineTo(cx - 4.2, cy + 7.4);
+    ctx.lineTo(cx - 4.2, cy + 6.2);
+    ctx.lineTo(cx - 1.5, cy + 4.5);
+    ctx.lineTo(cx - 1.6, cy);
+    ctx.lineTo(cx - 7.5, cy + 2.6);
+    ctx.lineTo(cx - 7.5, cy + 1);
+    ctx.lineTo(cx - 1.3, cy - 3.5);
+    ctx.closePath();
+    ctx.fill();
+
+    map.addImage(id, { width: size, height: size, data: new Uint8Array(ctx.getImageData(0, 0, size, size).data) });
+  }, []);
+
+  const createPortIcon = useCallback((map: maplibregl.Map, id: string, color: string = ASSET_PALETTE.VESSEL.fill, size: number = 24) => {
+    if (map.hasImage(id)) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = size; canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const cx = size / 2, cy = size / 2;
+
+    ctx.fillStyle = CHARTROOM.paper;
+    ctx.beginPath();
+    ctx.roundRect(1, 1, size - 2, size - 2, 2);
+    ctx.fill();
+    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = CHARTROOM.hairline;
     ctx.stroke();
 
     // Precision Anchor Glyph
     ctx.strokeStyle = color;
-    ctx.lineWidth = 1.8;
+    ctx.lineWidth = 1.6;
     ctx.lineCap = 'round';
 
-    // Ring at top
     ctx.beginPath();
-    ctx.arc(cx, cy - 6, 2.2, 0, Math.PI * 2);
+    ctx.arc(cx, cy - 5, 1.9, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Crossbar / Stock
     ctx.beginPath();
-    ctx.moveTo(cx - 5.5, cy - 3);
-    ctx.lineTo(cx + 5.5, cy - 3);
+    ctx.moveTo(cx - 4.5, cy - 2.4);
+    ctx.lineTo(cx + 4.5, cy - 2.4);
     ctx.stroke();
 
-    // Shank
     ctx.beginPath();
-    ctx.moveTo(cx, cy - 4);
-    ctx.lineTo(cx, cy + 6.5);
+    ctx.moveTo(cx, cy - 3.2);
+    ctx.lineTo(cx, cy + 5.5);
     ctx.stroke();
 
-    // Flukes (curved bottom arms)
     ctx.beginPath();
-    ctx.arc(cx, cy + 1.5, 6, 0.2 * Math.PI, 0.8 * Math.PI, false);
+    ctx.arc(cx, cy + 1.2, 5, 0.2 * Math.PI, 0.8 * Math.PI, false);
     ctx.stroke();
-
-    // Fluke arrow points
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.moveTo(cx - 5.8, cy + 3.8); ctx.lineTo(cx - 4.5, cy + 6.5); ctx.lineTo(cx - 3.5, cy + 4.5);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.moveTo(cx + 5.8, cy + 3.8); ctx.lineTo(cx + 4.5, cy + 6.5); ctx.lineTo(cx + 3.5, cy + 4.5);
-    ctx.closePath();
-    ctx.fill();
 
     map.addImage(id, { width: size, height: size, data: new Uint8Array(ctx.getImageData(0, 0, size, size).data) });
   }, []);
@@ -1106,13 +1044,14 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
       createDot(map, 'dot-green', isGhost ? phantomPurple : '#26A69A', 10);
       createDot(map, 'dot-fire', isGhost ? phantomPurple : '#E65100', 10);
       createDot(map, 'dot-cctv', cameraColor, 10);
-      createTruckIcon(map, 'truck-green', '#027A48', 28);
-      createAirportIcon(map, 'airport-orange', '#D97706', 28);
-      createWarehouseIcon(map, 'warehouse-blue', '#2547C8', 28);
-      createICDIcon(map, 'icd-rail', '#475569', 28);
-      createPortIcon(map, 'port-anchor', '#2547C8', 28);
+      createTruckIcon(map, 'truck-green', ASSET_PALETTE.TRUCK.fill, 26);
+      createAirportIcon(map, 'airport-orange', ASSET_PALETTE.FLIGHT.fill, 24);
+      createWarehouseIcon(map, 'warehouse-blue', ASSET_PALETTE.VESSEL.fill, 24);
+      createICDIcon(map, 'icd-rail', ASSET_PALETTE.TRAIN.fill, 24);
+      createPortIcon(map, 'port-anchor', ASSET_PALETTE.VESSEL.fill, 24);
+      createLiveAssetImages(map);
 
-      const sources = ['ports', 'airports', 'routes', 'trucks', 'flights', 'jets', 'private-fl', 'satellites', 'earthquakes', 'day-night', 'cctv', 'fires', 'weather', 'infrastructure', 'maritime', 'maritime-choke', 'maritime-ships', 'warehouses', 'disruptions', 'live-news', 'balloons', 'radiation', 'sdk-entities', 'sdk-links', 'network-mesh'];
+      const sources = ['ports', 'airports', 'routes', 'trucks', 'live-assets', 'flights', 'jets', 'private-fl', 'satellites', 'earthquakes', 'day-night', 'cctv', 'fires', 'weather', 'infrastructure', 'maritime', 'maritime-choke', 'maritime-ships', 'warehouses', 'disruptions', 'live-news', 'balloons', 'radiation', 'sdk-entities', 'sdk-links', 'network-mesh'];
       sources.forEach(s => map.addSource(s, { type: 'geojson', data: EMPTY_FC }));
 
       // Immediately populate pre-defined cargo airport hubs
@@ -1149,18 +1088,18 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
       // Day/Night
       map.addLayer({ id: 'day-night-fill', type: 'fill', source: 'day-night', paint: { 'fill-color': isGhost ? '#0D0030' : '#000022', 'fill-opacity': 0.35 }});
 
-      // ── NexaFreight Route Layers (Step 5 — Full Multimodal Maritime, Aviation, Road & Rail) ──
-      // 1. Sea routes: deep maritime cobalt with navigational dashed track
+      // ── NexaFreight Route Layers (Light-Paper Chartroom Cartography) ──
+      // 1. Sea routes: paper outer casing + smooth solid maritime blue inner stroke
       map.addLayer({
         id: 'routes-sea-glow',
         type: 'line',
         source: 'routes',
         filter: ['==', ['get', 'mode'], 'SEA'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
-          'line-color': '#2547C8',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 3.5, 5, 5.5, 10, 8.0],
-          'line-opacity': 0.22,
-          'line-blur': 2,
+          'line-color': '#F6F7F4',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 3.0, 5, 4.4, 10, 6.4],
+          'line-opacity': 0.9,
         },
       });
 
@@ -1169,11 +1108,11 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         type: 'line',
         source: 'routes',
         filter: ['==', ['get', 'mode'], 'SEA'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
-          'line-color': '#2547C8',
-          'line-dasharray': [3, 2],
-          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 1.8, 5, 2.8, 10, 4.5],
-          'line-opacity': 0.95,
+          'line-color': ASSET_PALETTE.VESSEL.fill,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 1.5, 5, 2.3, 10, 3.6],
+          'line-opacity': 0.85,
         },
       });
 
@@ -1181,30 +1120,34 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         id: 'routes-sea-arrows',
         type: 'symbol',
         source: 'routes',
+        minzoom: 3,
         filter: ['==', ['get', 'mode'], 'SEA'],
         layout: {
           'symbol-placement': 'line',
-          'symbol-spacing': 150,
+          'symbol-spacing': 180,
           'text-field': '▶',
-          'text-size': ['interpolate', ['linear'], ['zoom'], 1, 8, 5, 12, 10, 16],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 3, 8, 6, 11, 10, 13],
           'text-keep-upright': false,
         },
         paint: {
-          'text-color': '#2547C8',
+          'text-color': ASSET_PALETTE.VESSEL.fill,
+          'text-halo-color': '#F6F7F4',
+          'text-halo-width': 1,
         },
       });
 
-      // 2. Air routes: High-altitude golden amber parabolic flight corridors with glowing contrails
+      // 2. Air routes: subtle paper casing + refined dashed aviation amber parabolic corridor
       map.addLayer({
         id: 'routes-air-glow',
         type: 'line',
         source: 'routes',
         filter: ['==', ['get', 'mode'], 'AIR'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
-          'line-color': '#F59E0B',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 5.0, 5, 8.0, 10, 12.0],
-          'line-opacity': 0.28,
-          'line-blur': 3,
+          'line-color': '#F6F7F4',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 2.6, 5, 3.8, 10, 5.4],
+          'line-opacity': 0.85,
         },
       });
 
@@ -1213,23 +1156,12 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         type: 'line',
         source: 'routes',
         filter: ['==', ['get', 'mode'], 'AIR'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
-          'line-color': '#D97706',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 2.2, 5, 3.4, 10, 5.0],
-          'line-opacity': 0.95,
-        },
-      });
-
-      map.addLayer({
-        id: 'routes-air-dash',
-        type: 'line',
-        source: 'routes',
-        filter: ['==', ['get', 'mode'], 'AIR'],
-        paint: {
-          'line-color': '#FEF08A',
-          'line-dasharray': [4, 6],
-          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 1.4, 5, 2.0, 10, 3.0],
-          'line-opacity': 0.9,
+          'line-color': ASSET_PALETTE.FLIGHT.fill,
+          'line-dasharray': [4, 3],
+          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 1.4, 5, 2.1, 10, 3.2],
+          'line-opacity': 0.88,
         },
       });
 
@@ -1237,32 +1169,34 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         id: 'routes-air-arrows',
         type: 'symbol',
         source: 'routes',
+        minzoom: 3.5,
         filter: ['==', ['get', 'mode'], 'AIR'],
         layout: {
           'symbol-placement': 'line',
-          'symbol-spacing': 180,
+          'symbol-spacing': 200,
           'text-field': '✈',
-          'text-size': ['interpolate', ['linear'], ['zoom'], 1, 9, 5, 13, 10, 16],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 3.5, 9, 6, 11, 10, 14],
           'text-keep-upright': false,
         },
         paint: {
-          'text-color': '#FEF08A',
-          'text-halo-color': '#B45309',
-          'text-halo-width': 1,
+          'text-color': ASSET_PALETTE.FLIGHT.fill,
+          'text-halo-color': '#F6F7F4',
+          'text-halo-width': 1.2,
         },
       });
 
-      // 3. Road routes: solid highway emerald (#027A48)
+      // 3. Road routes: paper casing + crisp highway moss-emerald corridor
       map.addLayer({
         id: 'routes-road-glow',
         type: 'line',
         source: 'routes',
         filter: ['==', ['get', 'mode'], 'ROAD'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
-          'line-color': '#027A48',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 4.0, 5, 6.5, 10, 9.0],
-          'line-opacity': 0.35,
-          'line-blur': 2,
+          'line-color': '#F6F7F4',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 3.2, 5, 4.8, 10, 6.8],
+          'line-opacity': 0.9,
         },
       });
 
@@ -1271,10 +1205,11 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         type: 'line',
         source: 'routes',
         filter: ['==', ['get', 'mode'], 'ROAD'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
-          'line-color': '#027A48',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 2.5, 5, 4.0, 10, 5.5],
-          'line-opacity': 0.95,
+          'line-color': ASSET_PALETTE.TRUCK.fill,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 1.7, 5, 2.7, 10, 4.0],
+          'line-opacity': 0.92,
         },
       });
 
@@ -1282,31 +1217,33 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         id: 'routes-road-arrows',
         type: 'symbol',
         source: 'routes',
+        minzoom: 4,
         filter: ['==', ['get', 'mode'], 'ROAD'],
         layout: {
           'symbol-placement': 'line',
-          'symbol-spacing': 100,
+          'symbol-spacing': 140,
           'text-field': '▶',
-          'text-size': ['interpolate', ['linear'], ['zoom'], 1, 8, 5, 10, 10, 14],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 4, 8, 7, 10, 10, 12],
           'text-keep-upright': false,
         },
         paint: {
-          'text-color': '#0B0D19',
-          'text-halo-color': '#027A48',
-          'text-halo-width': 1,
+          'text-color': ASSET_PALETTE.TRUCK.fill,
+          'text-halo-color': '#F6F7F4',
+          'text-halo-width': 1.2,
         },
       });
 
-      // 4. Rail routes: Dual-layer authentic Railway Track Cartography (Dark Bed + Silver Cross-Ties)
+      // 4. Rail routes: Dual-layer ground corridor (Slate bed + Paper cross-ties)
       map.addLayer({
         id: 'routes-rail-bed',
         type: 'line',
         source: 'routes',
         filter: ['in', ['get', 'mode'], ['literal', ['RAIL', 'TRAIN']]],
         paint: {
-          'line-color': '#0F172A',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 3.2, 5, 4.8, 10, 7.2],
-          'line-opacity': 0.95,
+          'line-color': '#334155',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 2.8, 5, 4.2, 10, 6.2],
+          'line-opacity': 0.9,
         },
       });
 
@@ -1316,9 +1253,9 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         source: 'routes',
         filter: ['in', ['get', 'mode'], ['literal', ['RAIL', 'TRAIN']]],
         paint: {
-          'line-color': '#F8FAFC',
-          'line-dasharray': [1.2, 1.8],
-          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 2.2, 5, 3.6, 10, 5.4],
+          'line-color': '#F6F7F4',
+          'line-dasharray': [1.2, 2.0],
+          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 1.8, 5, 2.8, 10, 4.4],
           'line-opacity': 0.95,
         },
       });
@@ -1329,25 +1266,27 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         source: 'routes',
         filter: ['in', ['get', 'mode'], ['literal', ['RAIL', 'TRAIN']]],
         paint: {
-          'line-color': '#64748B',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 1.0, 5, 1.6, 10, 2.4],
+          'line-color': ASSET_PALETTE.TRAIN.fill,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 0.9, 5, 1.4, 10, 2.1],
           'line-opacity': 0.85,
         },
       });
 
-      // ── Road Trucks Markers Layer ──
+      // Active route selection highlight (reserved #2547C8 Cobalt)
       map.addLayer({
-        id: 'routes-trucks-glow',
-        type: 'circle',
-        source: 'trucks',
+        id: 'routes-selected',
+        type: 'line',
+        source: 'routes',
+        filter: ['==', ['get', 'shipment_id'], ''],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 4, 5, 7, 10, 10],
-          'circle-color': '#027A48',
-          'circle-opacity': 0.3,
-          'circle-blur': 1,
+          'line-color': CHARTROOM.cobalt,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 3.0, 5, 4.4, 10, 6.2],
+          'line-opacity': 0.98,
         },
       });
 
+      // ── Road Trucks Markers Layer (legacy fallback source kept empty) ──
       map.addLayer({
         id: 'routes-trucks-layer',
         type: 'symbol',
@@ -1355,41 +1294,44 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         layout: {
           'icon-image': 'truck-green',
           'icon-size': 0.85,
-          'icon-allow-overlap': true,
+          'icon-allow-overlap': false,
           'text-field': ['get', 'truck_id'],
           'text-size': 10,
-          'text-font': ['JetBrains Mono Bold', 'Open Sans Bold'],
+          'text-font': ['Noto Sans Bold'],
           'text-offset': [0, 1.4],
           'text-anchor': 'top',
           'text-allow-overlap': false,
+          'text-optional': true,
         },
         paint: {
-          'text-color': '#027A48',
+          'text-color': ASSET_PALETTE.TRUCK.fill,
           'text-halo-color': 'rgba(246,247,244,0.95)',
           'text-halo-width': 1.5,
           'text-opacity': 0.95,
         },
       });
 
-      // ── NexaFreight Ports Layer (Step 4 — Navigational Anchor Badge + Congestion Halo) ──
+      // ── NexaFreight Ports Layer (Hairline Congestion Ring + Zoom-Stepped Collision-Free Hubs) ──
       map.addLayer({
         id: 'ports-glow',
         type: 'circle',
         source: 'ports',
+        minzoom: 2.5,
         paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 7, 5, 12, 10, 16],
-          'circle-color': [
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 2.5, 9, 5, 12, 10, 15],
+          'circle-color': 'rgba(246, 247, 244, 0.0)',
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': [
             'interpolate',
             ['linear'],
             ['coalesce', ['get', 'congestion_index'], 1.0],
-            0.0, '#027A48',   // low congestion: law green
-            0.8, '#027A48',   // below baseline: law green
-            1.0, '#B54708',   // baseline normal: law amber
-            1.4, '#B54708',   // elevated congestion: law amber
-            2.0, '#B42318'    // severe congestion: exception red
+            0.0, '#3E6B4F',
+            0.8, '#3E6B4F',
+            1.0, '#B54708',
+            1.4, '#B54708',
+            2.0, '#B4452F',
           ],
-          'circle-opacity': 0.32,
-          'circle-blur': 0.8,
+          'circle-stroke-opacity': 0.72,
         },
       });
 
@@ -1398,20 +1340,22 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         type: 'symbol',
         source: 'ports',
         layout: {
+          'symbol-sort-key': ['-', 10, ['coalesce', ['get', 'congestion_index'], 1.0]],
           'icon-image': 'port-anchor',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 1, 0.75, 5, 0.9, 10, 1.15],
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-          'text-field': ['get', 'un_locode'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 1, 0.7, 5, 0.88, 10, 1.1],
+          'icon-allow-overlap': false,
+          'icon-ignore-placement': false,
+          'text-field': ['step', ['zoom'], '', 3, ['get', 'un_locode']],
           'text-size': 10,
-          'text-font': ['JetBrains Mono Bold', 'Open Sans Bold'],
-          'text-offset': [0, 1.4],
+          'text-font': ['Noto Sans Bold'],
+          'text-offset': [0, 1.35],
           'text-anchor': 'top',
           'text-allow-overlap': false,
+          'text-optional': true,
         },
         paint: {
           'text-color': '#16181D',
-          'text-halo-color': 'rgba(246,247,244,0.95)',
+          'text-halo-color': 'rgba(246,247,244,0.96)',
           'text-halo-width': 1.5,
           'text-opacity': 0.95,
         },
@@ -1421,18 +1365,20 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         id: 'ports-label',
         type: 'symbol',
         source: 'ports',
-        minzoom: 5,
+        minzoom: 5.5,
         layout: {
+          'symbol-sort-key': 15,
           'text-field': ['get', 'name'],
-          'text-size': 11,
-          'text-font': ['Open Sans Bold', 'JetBrains Mono Bold'],
-          'text-offset': [0, 2.5],
+          'text-size': 10.5,
+          'text-font': ['Noto Sans Bold'],
+          'text-offset': [0, 2.3],
           'text-anchor': 'top',
           'text-allow-overlap': false,
+          'text-optional': true,
         },
         paint: {
           'text-color': '#16181D',
-          'text-halo-color': 'rgba(246,247,244,0.95)',
+          'text-halo-color': 'rgba(246,247,244,0.96)',
           'text-halo-width': 1.6,
         },
       });
@@ -1442,11 +1388,13 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         id: 'airports-glow',
         type: 'circle',
         source: 'airports',
+        minzoom: 3,
         paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 5, 5, 8, 10, 12],
-          'circle-color': '#D97706',
-          'circle-opacity': 0.25,
-          'circle-blur': 1,
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 3, 7, 6, 10, 10, 13],
+          'circle-color': 'rgba(246, 247, 244, 0.0)',
+          'circle-stroke-width': 1.2,
+          'circle-stroke-color': ASSET_PALETTE.FLIGHT.fill,
+          'circle-stroke-opacity': 0.45,
         },
       });
 
@@ -1454,28 +1402,27 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         id: 'airports-layer',
         type: 'symbol',
         source: 'airports',
+        minzoom: 3,
         layout: {
+          'symbol-sort-key': 20,
           'icon-image': 'airport-orange',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 1, 0.75, 5, 0.9, 10, 1.15],
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-          'text-field': ['get', 'code'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 3, 0.72, 6, 0.88, 10, 1.08],
+          'icon-allow-overlap': false,
+          'icon-ignore-placement': false,
+          'text-field': ['step', ['zoom'], '', 4, ['get', 'code']],
           'text-size': 10,
-          'text-font': ['JetBrains Mono Bold', 'Open Sans Bold'],
-          'text-offset': [0, 1.4],
+          'text-font': ['Noto Sans Bold'],
+          'text-offset': [0, 1.35],
+          'text-anchor': 'top',
           'text-allow-overlap': false,
+          'text-optional': true,
         },
         paint: {
           'text-color': '#16181D',
-          'text-halo-color': 'rgba(246,247,244,0.95)',
+          'text-halo-color': 'rgba(246,247,244,0.96)',
           'text-halo-width': 1.5,
           'text-opacity': 0.95,
         },
-      });
-
-      ['routes-sea', 'routes-air', 'routes-road', 'routes-rail', 'routes-rail-bed', 'routes-trucks-layer', 'warehouses-layer', 'ports-layer', 'airports-layer'].forEach(layer => {
-        map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
-        map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = ''; });
       });
 
       // ── NexaFreight Inland Warehouses & Intermodal Depots Layer ──
@@ -1483,44 +1430,47 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         id: 'warehouses-layer',
         type: 'symbol',
         source: 'warehouses',
+        minzoom: 4.5,
         layout: {
+          'symbol-sort-key': 30,
           'icon-image': [
             'case',
             ['==', ['get', 'facility_type'], 'INLAND_CONTAINER_DEPOT'],
             'icd-rail',
             ['==', ['get', 'facility_type'], 'AIR_FREIGHT_STAGING'],
             'airport-orange',
-            'warehouse-blue'
+            'warehouse-blue',
           ],
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 1, 0.8, 5, 0.95, 10, 1.2],
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-          'text-field': ['get', 'name'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 4.5, 0.78, 7, 0.92, 10, 1.1],
+          'icon-allow-overlap': false,
+          'icon-ignore-placement': false,
+          'text-field': ['step', ['zoom'], '', 5.5, ['get', 'name']],
           'text-size': 10,
-          'text-font': ['JetBrains Mono Bold', 'Open Sans Bold'],
-          'text-offset': [0, 1.4],
+          'text-font': ['Noto Sans Bold'],
+          'text-offset': [0, 1.35],
           'text-anchor': 'top',
+          'text-allow-overlap': false,
+          'text-optional': true,
         },
         paint: {
-          'text-color': '#2547C8',
-          'text-halo-color': 'rgba(246,247,244,0.95)',
+          'text-color': '#16181D',
+          'text-halo-color': 'rgba(246,247,244,0.96)',
           'text-halo-width': 1.5,
-          'icon-opacity': ['interpolate', ['linear'], ['zoom'], 1, 0.7, 5, 1],
         },
       });
 
-      // ── Disruption Sonar Rings & Chokepoint Alerts (Concentric Red/Amber Radar) ──
+      // ── Disruption Rings & Chokepoint Alerts (Flat Chartroom Rings) ──
       map.addLayer({
         id: 'disruptions-outer-pulse',
         type: 'circle',
         source: 'disruptions',
         paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 16, 4, 30, 8, 54],
-          'circle-color': ['match', ['get', 'severity'], 'CRITICAL', '#B42318', 'HIGH', '#B54708', '#B54708'],
-          'circle-opacity': 0.16,
-          'circle-stroke-width': 2,
-          'circle-stroke-color': ['match', ['get', 'severity'], 'CRITICAL', '#B42318', 'HIGH', '#B54708', '#B54708'],
-          'circle-stroke-opacity': 0.75,
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 14, 4, 24, 8, 42],
+          'circle-color': ['match', ['get', 'severity'], 'CRITICAL', '#B4452F', 'HIGH', '#B54708', '#B54708'],
+          'circle-opacity': 0.12,
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': ['match', ['get', 'severity'], 'CRITICAL', '#B4452F', 'HIGH', '#B54708', '#B54708'],
+          'circle-stroke-opacity': 0.72,
         },
       });
 
@@ -1529,11 +1479,11 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         type: 'circle',
         source: 'disruptions',
         paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 9, 4, 18, 8, 32],
-          'circle-color': ['match', ['get', 'severity'], 'CRITICAL', 'rgba(180, 35, 24, 0.15)', 'HIGH', 'rgba(181, 71, 8, 0.15)', 'rgba(181, 71, 8, 0.15)'],
-          'circle-stroke-width': 1.5,
-          'circle-stroke-color': ['match', ['get', 'severity'], 'CRITICAL', '#B42318', 'HIGH', '#B54708', '#B54708'],
-          'circle-stroke-opacity': 0.9,
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 8, 4, 14, 8, 24],
+          'circle-color': ['match', ['get', 'severity'], 'CRITICAL', 'rgba(180, 69, 47, 0.14)', 'HIGH', 'rgba(181, 71, 8, 0.14)', 'rgba(181, 71, 8, 0.14)'],
+          'circle-stroke-width': 1.2,
+          'circle-stroke-color': ['match', ['get', 'severity'], 'CRITICAL', '#B4452F', 'HIGH', '#B54708', '#B54708'],
+          'circle-stroke-opacity': 0.85,
         },
       });
 
@@ -1542,10 +1492,10 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         type: 'circle',
         source: 'disruptions',
         paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 3.5, 4, 5.5, 8, 7.5],
-          'circle-color': ['match', ['get', 'severity'], 'CRITICAL', '#B42318', 'HIGH', '#B54708', '#B54708'],
-          'circle-stroke-width': 2,
-          'circle-stroke-color': '#FFFFFF',
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 3.5, 4, 5, 8, 7],
+          'circle-color': ['match', ['get', 'severity'], 'CRITICAL', '#B4452F', 'HIGH', '#B54708', '#B54708'],
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': '#F6F7F4',
           'circle-opacity': 1,
         },
       });
@@ -1554,22 +1504,55 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         id: 'disruptions-label',
         type: 'symbol',
         source: 'disruptions',
+        minzoom: 3.5,
         layout: {
+          'symbol-sort-key': 1,
           'text-field': ['get', 'callout_tag'],
           'text-size': 10,
-          'text-font': ['Open Sans Bold'],
-          'text-offset': [1.2, 1.4],
+          'text-font': ['Noto Sans Bold'],
+          'text-offset': [1.2, 1.2],
           'text-anchor': 'top-left',
-          'text-allow-overlap': true,
+          'text-allow-overlap': false,
+          'text-optional': true,
         },
         paint: {
-          'text-color': '#FFFFFF',
-          'text-halo-color': ['match', ['get', 'severity'], 'CRITICAL', '#DC2626', 'HIGH', '#EA580C', '#D97706'],
-          'text-halo-width': 3,
+          'text-color': ['match', ['get', 'severity'], 'CRITICAL', '#B4452F', 'HIGH', '#B54708', '#16181D'],
+          'text-halo-color': 'rgba(246,247,244,0.96)',
+          'text-halo-width': 1.8,
         },
       });
 
-      ['ports-layer', 'airports-layer', 'warehouses-layer', 'disruptions-outer-pulse', 'disruptions-core', 'disruptions-label'].forEach(layer => {
+      // ── Native WebGL Moving Freight Assets (Batched GeoJSON Updates, Zero DOM Markers) ──
+      map.addLayer({
+        id: 'live-assets-halo',
+        type: 'circle',
+        source: 'live-assets',
+        filter: ['==', ['get', 'asset_id'], ''],
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 14, 5, 17, 10, 20],
+          'circle-color': 'rgba(37, 71, 200, 0.14)',
+          'circle-stroke-width': 2,
+          'circle-stroke-color': CHARTROOM.cobalt,
+          'circle-stroke-opacity': 0.95,
+        },
+      });
+
+      map.addLayer({
+        id: 'live-assets-symbol',
+        type: 'symbol',
+        source: 'live-assets',
+        layout: {
+          'symbol-sort-key': 5,
+          'icon-image': ['get', 'icon_id'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 1, 0.72, 5, 0.88, 10, 1.05],
+          'icon-rotate': ['get', 'heading'],
+          'icon-rotation-alignment': 'map',
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+        },
+      });
+
+      ['routes-sea', 'routes-air', 'routes-road', 'routes-rail', 'routes-rail-bed', 'routes-trucks-layer', 'warehouses-layer', 'ports-layer', 'airports-layer', 'disruptions-outer-pulse', 'disruptions-core', 'disruptions-label', 'live-assets-symbol'].forEach(layer => {
         map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
         map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = ''; });
       });
@@ -1624,9 +1607,9 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         'circle-stroke-width': 1.5, 'circle-stroke-color': '#7E57C2', 'circle-stroke-opacity': 0.35,
       }});
       map.addLayer({ id: 'weather-label', type: 'symbol', source: 'weather', layout: {
-        'text-field': ['get','title'], 'text-size': 9, 'text-font': ['Open Sans Regular'],
+        'text-field': ['get','title'], 'text-size': 9, 'text-font': ['Noto Sans Regular'],
         'text-offset': [0, 2], 'text-max-width': 14, 'text-allow-overlap': false,
-      }, paint: { 'text-color': '#7E57C2', 'text-halo-color': '#000', 'text-halo-width': 1, 'text-opacity': 0.8 }});
+      }, paint: { 'text-color': '#7E57C2', 'text-halo-color': '#F6F7F4', 'text-halo-width': 1, 'text-opacity': 0.8 }});
 
       // Nuclear Infrastructure — teal / amber risk
       map.addLayer({ id: 'infra-glow', type: 'circle', source: 'infrastructure', paint: {
@@ -1646,9 +1629,9 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         'circle-stroke-width': 1.5, 'circle-stroke-color': ['case', ['in', 'SEISMIC RISK', ['get', 'status']], '#E65100', '#26A69A'], 'circle-stroke-opacity': 0.35,
       }});
       map.addLayer({ id: 'infra-label', type: 'symbol', source: 'infrastructure', minzoom: 5, layout: {
-        'text-field': ['get','name'], 'text-size': 9, 'text-font': ['Open Sans Regular'],
+        'text-field': ['get','name'], 'text-size': 9, 'text-font': ['Noto Sans Regular'],
         'text-offset': [0, 2], 'text-max-width': 14, 'text-allow-overlap': false,
-      }, paint: { 'text-color': ['case', ['in', 'SEISMIC RISK', ['get', 'status']], '#E65100', '#26A69A'], 'text-halo-color': '#000', 'text-halo-width': 1, 'text-opacity': 0.7 }});
+      }, paint: { 'text-color': ['case', ['in', 'SEISMIC RISK', ['get', 'status']], '#E65100', '#26A69A'], 'text-halo-color': '#F6F7F4', 'text-halo-width': 1, 'text-opacity': 0.7 }});
 
       // Maritime — ports & naval bases — ocean teal
       map.addLayer({ id: 'maritime-glow', type: 'circle', source: 'maritime', paint: {
@@ -1663,9 +1646,9 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         'circle-stroke-width': 1.5, 'circle-stroke-color': ['match', ['get','type'], 'naval','#D32F2F', 'energy','#E65100', '#26C6DA'], 'circle-stroke-opacity': 0.35,
       }});
       map.addLayer({ id: 'maritime-label', type: 'symbol', source: 'maritime', minzoom: 4, layout: {
-        'text-field': ['get','name'], 'text-size': 9, 'text-font': ['Open Sans Regular'],
+        'text-field': ['get','name'], 'text-size': 9, 'text-font': ['Noto Sans Regular'],
         'text-offset': [0, 1.8], 'text-max-width': 12, 'text-allow-overlap': false,
-      }, paint: { 'text-color': '#26C6DA', 'text-halo-color': '#000', 'text-halo-width': 1, 'text-opacity': 0.7 }});
+      }, paint: { 'text-color': '#26C6DA', 'text-halo-color': '#F6F7F4', 'text-halo-width': 1, 'text-opacity': 0.7 }});
 
       // Maritime chokepoints — amber threat spectrum
       map.addLayer({ id: 'choke-glow', type: 'circle', source: 'maritime-choke', paint: {
@@ -1674,14 +1657,14 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
       }});
       map.addLayer({ id: 'choke-dots', type: 'circle', source: 'maritime-choke', paint: {
         'circle-radius': ['interpolate',['linear'],['zoom'], 1,4, 5,7, 10,12],
-        'circle-color': ['match', ['get','risk'], 'CRITICAL','#B42318', 'HIGH','#B54708', 'ELEVATED','#B54708', '#027A48'],
+        'circle-color': ['match', ['get','risk'], 'CRITICAL','#B4452F', 'HIGH','#B54708', 'ELEVATED','#B54708', '#3E6B4F'],
         'circle-opacity': 0.85,
         'circle-stroke-width': 1.5, 'circle-stroke-color': '#B54708', 'circle-stroke-opacity': 0.4,
       }});
       map.addLayer({ id: 'choke-label', type: 'symbol', source: 'maritime-choke', minzoom: 3, layout: {
-        'text-field': ['get','name'], 'text-size': 10, 'text-font': ['Open Sans Bold'],
+        'text-field': ['get','name'], 'text-size': 10, 'text-font': ['Noto Sans Bold'],
         'text-offset': [0, 2], 'text-max-width': 14, 'text-allow-overlap': false,
-      }, paint: { 'text-color': '#E65100', 'text-halo-color': '#000', 'text-halo-width': 1, 'text-opacity': 0.9 }});
+      }, paint: { 'text-color': '#B54708', 'text-halo-color': '#F6F7F4', 'text-halo-width': 1.2, 'text-opacity': 0.9 }});
 
       // Live News — muted rose
       map.addLayer({ id: 'news-glow', type: 'circle', source: 'live-news', paint: {
@@ -1694,9 +1677,9 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         'circle-stroke-width': 1.5, 'circle-stroke-color': '#EC407A', 'circle-stroke-opacity': 0.4,
       }});
       map.addLayer({ id: 'news-label', type: 'symbol', source: 'live-news', minzoom: 4, layout: {
-        'text-field': ['get','name'], 'text-size': 9, 'text-font': ['Open Sans Regular'],
+        'text-field': ['get','name'], 'text-size': 9, 'text-font': ['Noto Sans Regular'],
         'text-offset': [0, 1.8], 'text-max-width': 12, 'text-allow-overlap': false,
-      }, paint: { 'text-color': '#EC407A', 'text-halo-color': '#000', 'text-halo-width': 1, 'text-opacity': 0.8 }});
+      }, paint: { 'text-color': '#EC407A', 'text-halo-color': '#F6F7F4', 'text-halo-width': 1, 'text-opacity': 0.8 }});
 
       // ══ IP SWEEP — Neighborhood device visualization ══
 
@@ -1725,9 +1708,9 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         'circle-stroke-width': 1, 'circle-stroke-color': '#fff', 'circle-stroke-opacity': 0.5,
       }});
       map.addLayer({ id: 'balloon-label', type: 'symbol', source: 'balloons', minzoom: 4, layout: {
-        'text-field': ['get','callsign'], 'text-size': 9, 'text-font': ['Open Sans Regular'],
+        'text-field': ['get','callsign'], 'text-size': 9, 'text-font': ['Noto Sans Regular'],
         'text-offset': [0, 1.2], 'text-max-width': 12, 'text-allow-overlap': false,
-      }, paint: { 'text-color': ['get', 'color'], 'text-halo-color': '#000', 'text-halo-width': 1 }});
+      }, paint: { 'text-color': ['get', 'color'], 'text-halo-color': '#F6F7F4', 'text-halo-width': 1 }});
 
       // Radiation — violet base, threat spectrum for danger/warning
       map.addLayer({ id: 'rad-glow', type: 'circle', source: 'radiation', paint: {
@@ -1742,9 +1725,9 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         'circle-stroke-width': 1.5, 'circle-stroke-color': ['match', ['get','status'], 'DANGER','#D32F2F', 'WARNING','#E65100', '#7E57C2'], 'circle-stroke-opacity': 0.35,
       }});
       map.addLayer({ id: 'rad-label', type: 'symbol', source: 'radiation', minzoom: 5, layout: {
-        'text-field': ['concat', ['to-string', ['get','reading']], ' nSv/h'], 'text-size': 9, 'text-font': ['Open Sans Bold'],
+        'text-field': ['concat', ['to-string', ['get','reading']], ' nSv/h'], 'text-size': 9, 'text-font': ['Noto Sans Bold'],
         'text-offset': [0, 1.5], 'text-allow-overlap': false,
-      }, paint: { 'text-color': ['match', ['get','status'], 'DANGER','#D32F2F', 'WARNING','#E65100', '#7E57C2'], 'text-halo-color': '#000', 'text-halo-width': 1 }});
+      }, paint: { 'text-color': ['match', ['get','status'], 'DANGER','#B4452F', 'WARNING','#B54708', '#7E57C2'], 'text-halo-color': '#F6F7F4', 'text-halo-width': 1 }});
 
       // ══ NexaFreight SDK — Lattice Intelligence Mesh ══
       // Polybolos Style: Delicate, translucent, steel-blue splined mesh
@@ -1798,13 +1781,13 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
       // Maritime Ships (moving entities) — ocean teal family
       map.addLayer({ id: 'ship-dots', type: 'circle', source: 'maritime-ships', paint: {
         'circle-radius': ['interpolate',['linear'],['zoom'], 1,2, 5,4, 10,6],
-        'circle-color': ['match', ['get','type'], 'military','#B42318', 'tanker','#B54708', 'cargo','#2547C8', '#4B515D'],
+        'circle-color': ['match', ['get','type'], 'military','#B4452F', 'tanker','#B54708', 'cargo','#2547C8', '#5A5D66'],
         'circle-opacity': 0.75,
       }});
       map.addLayer({ id: 'ship-label', type: 'symbol', source: 'maritime-ships', minzoom: 5, layout: {
-        'text-field': ['get','name'], 'text-size': 9, 'text-font': ['Open Sans Regular'],
+        'text-field': ['get','name'], 'text-size': 9, 'text-font': ['Noto Sans Regular'],
         'text-offset': [0, 1.2], 'text-allow-overlap': false,
-      }, paint: { 'text-color': ['match', ['get','type'], 'military','#B42318', 'tanker','#B54708', 'cargo','#2547C8', '#4B515D'], 'text-halo-color': 'rgba(246,247,244,0.95)', 'text-halo-width': 1 }});
+      }, paint: { 'text-color': ['match', ['get','type'], 'military','#B4452F', 'tanker','#B54708', 'cargo','#2547C8', '#5A5D66'], 'text-halo-color': 'rgba(246,247,244,0.95)', 'text-halo-width': 1 }});
 
       // ── Fetch & Populate NexaFreight Ports (Step 4) ──
       const loadPorts = async () => {
@@ -1893,19 +1876,27 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
               routesFeaturesRef.current = routesResp.features;
               entityCountsRef.current.routes = routesResp.features.length;
               reportEntityCounts();
+              seaRoutesRef.current = routesResp.features.filter((f: any) => f?.properties?.mode === 'SEA');
               const legMap = new Map<string, { shipmentId: string; mode: string }>();
               const vesselMap = new Map<string, string>();
+              const legFeatMap = new Map<string, any>();
+              const vesselFeatMap = new Map<string, any>();
               for (const f of routesResp.features) {
                 const p = f.properties;
                 if (p?.leg_id && p?.shipment_id) {
                   legMap.set(String(p.leg_id), { shipmentId: String(p.shipment_id), mode: p.mode || '' });
+                  legFeatMap.set(String(p.leg_id), f);
                 }
                 if (p?.vessel_mmsi && p?.shipment_id) {
                   vesselMap.set(String(p.vessel_mmsi), String(p.shipment_id));
+                  vesselFeatMap.set(String(p.vessel_mmsi), f);
                 }
               }
               legToShipmentRef.current = legMap;
               vesselToShipmentRef.current = vesselMap;
+              legToRouteFeatureRef.current = legFeatMap;
+              vesselToRouteFeatureRef.current = vesselFeatMap;
+              setRoutesLoadedVer(v => v + 1);
             }
           }
         } catch (err) {
@@ -2061,12 +2052,12 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
             <span style="color:#5C5A54;font-size:10px;">${htmlEsc(p.icao24||'')}</span>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;font-size:11px;">
-            <div><span style="color:#5C5A54;font-size:9px;">MODEL</span><br/><span style="color:#4B515D;">${htmlEsc(p.model||'—')}</span></div>
-            <div><span style="color:#5C5A54;font-size:9px;">ALT</span><br/><span style="color:#4B515D;">${p.alt?Math.round(p.alt)+'m':'—'}</span></div>
-            <div><span style="color:#5C5A54;font-size:9px;">SPEED</span><br/><span style="color:#4B515D;">${p.speed_knots||'—'}kt</span></div>
-            <div><span style="color:#5C5A54;font-size:9px;">HDG</span><br/><span style="color:#4B515D;">${Math.round(p.heading||0)}°</span></div>
-            <div><span style="color:#5C5A54;font-size:9px;">REG</span><br/><span style="color:#4B515D;">${htmlEsc(p.registration||'—')}</span></div>
-            <div><span style="color:#5C5A54;font-size:9px;">POS</span><br/><span style="color:#4B515D;">${coords[1].toFixed(2)},${coords[0].toFixed(2)}</span></div>
+            <div><span style="color:#5A5D66;font-size:9px;">MODEL</span><br/><span style="color:#5A5D66;">${htmlEsc(p.model||'—')}</span></div>
+            <div><span style="color:#5A5D66;font-size:9px;">ALT</span><br/><span style="color:#5A5D66;">${p.alt?Math.round(p.alt)+'m':'—'}</span></div>
+            <div><span style="color:#5A5D66;font-size:9px;">SPEED</span><br/><span style="color:#5A5D66;">${p.speed_knots||'—'}kt</span></div>
+            <div><span style="color:#5A5D66;font-size:9px;">HDG</span><br/><span style="color:#5A5D66;">${Math.round(p.heading||0)}°</span></div>
+            <div><span style="color:#5A5D66;font-size:9px;">REG</span><br/><span style="color:#5A5D66;">${htmlEsc(p.registration||'—')}</span></div>
+            <div><span style="color:#5A5D66;font-size:9px;">POS</span><br/><span style="color:#5A5D66;">${coords[1].toFixed(2)},${coords[0].toFixed(2)}</span></div>
           </div>
           <div id="ac-${idSafe(p.icao24||'')}" style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);">
             <span style="color:#5C5A54;font-size:9px;letter-spacing:0.1em;">IDENTIFYING AIRFRAME…</span>
@@ -2156,7 +2147,7 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
     // ── Satellites (SatNOGS powered) ──
     // Layers with their own click handlers. The satellite pick defers to
     // these, and to nothing else — the basemap is not a click target.
-    const CLICKABLE_LAYERS = new Set(['ports-layer', 'airports-layer', 'warehouses-layer', 'disruptions-outer-pulse', 'disruptions-core', 'disruptions-label', 'routes-sea', 'routes-air', 'routes-road', 'routes-rail', 'routes-trucks-layer', 'cctv-dots', 'eq-circles', 'fires-heat', 'weather-dots', 'infra-dots', 'choke-dots', 'news-dots', 'balloon-dots', 'rad-dots', 'ship-dots', 'sdk-sea', 'sdk-air', 'sdk-intel', 'flight-dots', 'jet-dots', 'private-dots']);
+    const CLICKABLE_LAYERS = new Set(['live-assets-symbol', 'ports-layer', 'airports-layer', 'warehouses-layer', 'disruptions-outer-pulse', 'disruptions-core', 'disruptions-label', 'routes-sea', 'routes-air', 'routes-road', 'routes-rail', 'routes-trucks-layer', 'cctv-dots', 'eq-circles', 'fires-heat', 'weather-dots', 'infra-dots', 'choke-dots', 'news-dots', 'balloon-dots', 'rad-dots', 'ship-dots', 'sdk-sea', 'sdk-air', 'sdk-intel', 'flight-dots', 'jet-dots', 'private-dots']);
 
     // ── Disruption Sonar Pulse Radar Click ──
     ['disruptions-outer-pulse', 'disruptions-core', 'disruptions-label'].forEach(layer => {
@@ -2352,6 +2343,114 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
       </div>`);
     });
 
+    // ── NexaFreight Live Moving Freight Assets Inspector & Hover ──
+    map.on('click', 'live-assets-symbol', e => {
+      if (!e.features?.length) return;
+      const p = e.features[0].properties as any;
+      const assetId = String(p.asset_id || '');
+      const entry = livePositionsByIdRef.current.get(assetId);
+      const geomCoords = (e.features[0].geometry as any)?.coordinates;
+      const coords: [number, number] = entry?.coords ?? [Number(geomCoords?.[0] ?? e.lngLat.lng), Number(geomCoords?.[1] ?? e.lngLat.lat)];
+      const assetType = (entry?.assetType ?? (p.asset_type || 'VESSEL')) as FreightAsset;
+
+      if (map.getLayer('live-assets-halo')) {
+        map.setFilter('live-assets-halo', ['==', ['get', 'asset_id'], assetId]);
+      }
+      const shipmentId =
+        (entry?.pos as any)?.shipment_id ||
+        (assetType === 'VESSEL' ? vesselToShipmentRef.current.get(assetId) : legToShipmentRef.current.get(assetId)?.shipmentId) ||
+        '';
+      if (map.getLayer('routes-selected')) {
+        map.setFilter('routes-selected', ['==', ['get', 'shipment_id'], shipmentId || '']);
+      }
+
+      const pos: PositionReport = entry?.pos ?? {
+        asset_id: assetId,
+        asset_type: assetType,
+        lat: coords[1],
+        lon: coords[0],
+        speed_knots: p.speed_knots != null ? Number(p.speed_knots) : null,
+        heading_deg: p.heading != null ? Number(p.heading) : null,
+        provenance: String(p.provenance || 'SIMULATED'),
+        source: String(p.source || 'SSE'),
+        timestamp: new Date().toISOString(),
+      };
+      void handleMarkerClick(pos, coords, assetType);
+    });
+
+    map.on('mousemove', 'live-assets-symbol', e => {
+      if (!e.features?.length) return;
+      const p = e.features[0].properties as any;
+      const coords = (e.features[0].geometry as any)?.coordinates as [number, number];
+      const spd = p.speed_knots != null && Number(p.speed_knots) > 0 ? `${Number(p.speed_knots).toFixed(1)} kts` : 'STATIC';
+      showHoverTooltip(
+        coords,
+        `<div style="${pStyle}padding:6px 9px;font-size:10px;line-height:1.35;">` +
+        `<div style="font-weight:700;color:#16181D;">${htmlEsc(p.asset_type || 'ASSET')} · ${htmlEsc(p.asset_id)}</div>` +
+        `<div style="color:#5A5D66;font-size:9px;">${spd} · ${htmlEsc(p.provenance || 'SIMULATED')}</div>` +
+        `</div>`,
+      );
+    });
+    map.on('mouseleave', 'live-assets-symbol', () => { hideHoverTooltip(); });
+
+    // Clean Chartroom hover tooltips for hubs & disruptions
+    map.on('mousemove', 'ports-layer', e => {
+      if (!e.features?.length) return;
+      const p = e.features[0].properties as any;
+      const coords = (e.features[0].geometry as any)?.coordinates as [number, number];
+      const cIdx = p.congestion_index != null ? Number(p.congestion_index).toFixed(2) : '1.00';
+      showHoverTooltip(
+        coords,
+        `<div style="${pStyle}padding:6px 9px;font-size:10px;line-height:1.35;">` +
+        `<div style="font-weight:700;color:#16181D;">${htmlEsc(p.name || 'Port')} (${htmlEsc(p.un_locode || p.locode || '—')})</div>` +
+        `<div style="color:#5A5D66;font-size:9px;">CONGESTION ${cIdx}×</div>` +
+        `</div>`,
+      );
+    });
+    map.on('mouseleave', 'ports-layer', () => { hideHoverTooltip(); });
+
+    map.on('mousemove', 'airports-layer', e => {
+      if (!e.features?.length) return;
+      const p = e.features[0].properties as any;
+      const coords = (e.features[0].geometry as any)?.coordinates as [number, number];
+      showHoverTooltip(
+        coords,
+        `<div style="${pStyle}padding:6px 9px;font-size:10px;line-height:1.35;">` +
+        `<div style="font-weight:700;color:#16181D;">${htmlEsc(p.code || 'AIR')} · ${htmlEsc(p.name || 'Airport')}</div>` +
+        `<div style="color:#5A5D66;font-size:9px;">${htmlEsc(p.city || '')}</div>` +
+        `</div>`,
+      );
+    });
+    map.on('mouseleave', 'airports-layer', () => { hideHoverTooltip(); });
+
+    map.on('mousemove', 'warehouses-layer', e => {
+      if (!e.features?.length) return;
+      const p = e.features[0].properties as any;
+      const coords = (e.features[0].geometry as any)?.coordinates as [number, number];
+      showHoverTooltip(
+        coords,
+        `<div style="${pStyle}padding:6px 9px;font-size:10px;line-height:1.35;">` +
+        `<div style="font-weight:700;color:#16181D;">${htmlEsc(p.name || 'Depot')}</div>` +
+        `<div style="color:#5A5D66;font-size:9px;">${htmlEsc(p.locode || 'INLAND HUB')}</div>` +
+        `</div>`,
+      );
+    });
+    map.on('mouseleave', 'warehouses-layer', () => { hideHoverTooltip(); });
+
+    map.on('mousemove', 'disruptions-core', e => {
+      if (!e.features?.length) return;
+      const p = e.features[0].properties as any;
+      const coords = (e.features[0].geometry as any)?.coordinates as [number, number];
+      showHoverTooltip(
+        coords,
+        `<div style="${pStyle}padding:6px 9px;font-size:10px;line-height:1.35;border-color:#B4452F;">` +
+        `<div style="font-weight:700;color:#B4452F;">${htmlEsc(p.title || 'Disruption')}</div>` +
+        `<div style="color:#5A5D66;font-size:9px;">SEVERITY: ${htmlEsc(p.severity || 'HIGH')}</div>` +
+        `</div>`,
+      );
+    });
+    map.on('mouseleave', 'disruptions-core', () => { hideHoverTooltip(); });
+
     // ── NexaFreight Ports Inspector (Step 4) ──
     map.on('click', 'ports-layer', e => {
       if (!e.features?.length) return;
@@ -2360,25 +2459,25 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
       const unLocode = p.un_locode || p.locode || p.location_id || '—';
       const cIndex = p.congestion_index != null ? Number(p.congestion_index) : 1.0;
       const congestionVal = cIndex.toFixed(2);
-      const congestionCol = cIndex > 1.5 ? '#B42318' : cIndex > 1.2 ? '#B54708' : cIndex < 0.9 ? '#027A48' : '#B54708';
+      const congestionCol = cIndex > 1.5 ? '#B4452F' : cIndex > 1.2 ? '#B54708' : cIndex < 0.9 ? '#3E6B4F' : '#B54708';
       const statusLabel = cIndex > 1.5 ? 'CRITICAL CONGESTION' : cIndex > 1.2 ? 'ELEVATED DELAYS' : cIndex < 0.9 ? 'OPTIMAL FLOW' : 'NORMAL ACTIVITY';
 
-      popup(coords, `<div style="${pStyle}border:1px solid #2547C840;min-width:240px;">
+      popup(coords, `<div style="${pStyle}border:1px solid #2547C8;min-width:240px;">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
           <span style="color:#2547C8;font-size:11px;font-weight:700;letter-spacing:0.08em;">PORT INSPECTOR</span>
-          <span style="background:rgba(0,188,212,0.15);color:#2547C8;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:bold;font-family:'JetBrains Mono',monospace;">${htmlEsc(unLocode)}</span>
+          <span style="background:rgba(37,71,200,0.1);color:#2547C8;padding:2px 6px;border-radius:2px;font-size:10px;font-weight:bold;font-family:'IBM Plex Mono',monospace;">${htmlEsc(unLocode)}</span>
         </div>
         <div style="color:#16181D;font-size:15px;font-weight:700;margin-bottom:8px;line-height:1.2;">${htmlEsc(p.name)}</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:11px;margin-bottom:8px;">
-          <div><span style="color:#5C5A54;font-size:9px;">UN/LOCODE</span><br/><span style="color:#16181D;font-weight:bold;">${htmlEsc(unLocode)}</span></div>
-          <div><span style="color:#5C5A54;font-size:9px;">PORT ID</span><br/><span style="color:#16181D;">#${htmlEsc(p.port_id || p.id || '—')}</span></div>
-          <div><span style="color:#5C5A54;font-size:9px;">CONGESTION</span><br/><span style="color:${congestionCol};font-weight:bold;">${congestionVal}x</span></div>
-          <div><span style="color:#5C5A54;font-size:9px;">PROVENANCE</span><br/><span style="color:#4B515D;">${htmlEsc(p.provenance || 'CALIBRATED')}</span></div>
+          <div><span style="color:#5A5D66;font-size:9px;">UN/LOCODE</span><br/><span style="color:#16181D;font-weight:bold;">${htmlEsc(unLocode)}</span></div>
+          <div><span style="color:#5A5D66;font-size:9px;">PORT ID</span><br/><span style="color:#16181D;">#${htmlEsc(p.port_id || p.id || '—')}</span></div>
+          <div><span style="color:#5A5D66;font-size:9px;">CONGESTION</span><br/><span style="color:${congestionCol};font-weight:bold;">${congestionVal}x</span></div>
+          <div><span style="color:#5A5D66;font-size:9px;">PROVENANCE</span><br/><span style="color:#5A5D66;">${htmlEsc(p.provenance || 'CALIBRATED')}</span></div>
         </div>
-        <div style="padding:4px 8px;border-radius:4px;background:${congestionCol}15;border:1px solid ${congestionCol}30;font-size:9px;color:${congestionCol};font-weight:bold;margin-bottom:8px;text-align:center;">
+        <div style="padding:4px 8px;border-radius:2px;background:${congestionCol}15;border:1px solid ${congestionCol};font-size:9px;color:${congestionCol};font-weight:bold;margin-bottom:8px;text-align:center;">
           ${statusLabel}
         </div>
-        <div style="font-size:9px;color:#5C5A54;border-top:1px solid rgba(255,255,255,0.08);padding-top:6px;display:flex;justify-content:space-between;">
+        <div style="font-size:9px;color:#5A5D66;border-top:1px solid #D4D5D0;padding-top:6px;display:flex;justify-content:space-between;">
           <span>LAT: ${coords[1]?.toFixed(4)}°</span>
           <span>LON: ${coords[0]?.toFixed(4)}°</span>
         </div>
@@ -2427,6 +2526,9 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         const shipmentId = p.shipment_id || p.id;
         const legId = p.leg_id || p.id || '—';
         const mode = p.mode || (layer.includes('truck') ? 'ROAD' : layer.includes('rail') ? 'RAIL' : 'SEA');
+        if (map.getLayer('routes-selected')) {
+          map.setFilter('routes-selected', ['==', ['get', 'shipment_id'], String(shipmentId || '')]);
+        }
         onEntityClick?.({
           type: 'route',
           id: legId,
@@ -2450,14 +2552,14 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
       if (!e.features?.length) return;
       const p = e.features[0].properties as any;
       const coords = [e.lngLat.lng, e.lngLat.lat];
-      popup(coords, `<div style="${pStyle}border:1px solid #f9731660;min-width:260px;">
+      popup(coords, `<div style="${pStyle}border:1px solid #B54708;min-width:260px;">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-          <span style="color:#f97316;font-size:11px;font-weight:700;letter-spacing:0.08em;">AIR CARGO GATEWAY</span>
-          <span style="background:#f9731620;color:#f97316;padding:2px 8px;border-radius:4px;font-size:10px;font-weight:bold;">${htmlEsc(p.code)}</span>
+          <span style="color:#B54708;font-size:11px;font-weight:700;letter-spacing:0.08em;">AIR CARGO GATEWAY</span>
+          <span style="background:rgba(181,71,8,0.1);color:#B54708;padding:2px 8px;border-radius:2px;font-size:10px;font-weight:bold;">${htmlEsc(p.code)}</span>
         </div>
         <div style="color:#16181D;font-size:15px;font-weight:bold;margin-bottom:4px;">${htmlEsc(p.name)}</div>
-        <div style="color:#4B515D;font-size:10px;margin-bottom:8px;">${htmlEsc(p.city)}, ${htmlEsc(p.country)}</div>
-        <div style="font-size:10px;color:#f97316;background:rgba(249,115,22,0.1);padding:4px 8px;border-radius:4px;border:1px solid rgba(249,115,22,0.2);">
+        <div style="color:#5A5D66;font-size:10px;margin-bottom:8px;">${htmlEsc(p.city)}, ${htmlEsc(p.country)}</div>
+        <div style="font-size:10px;color:#B54708;background:rgba(181,71,8,0.08);padding:4px 8px;border-radius:2px;border:1px solid #B54708;">
           Active International Airfreight Hub • Connected via Overland Drayage
         </div>
       </div>`);
@@ -2470,20 +2572,20 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
       const coords = [e.lngLat.lng, e.lngLat.lat];
       const isICD = p.facility_type === 'INLAND_CONTAINER_DEPOT' || (p.name && (p.name.includes('ICD') || p.name.includes('Rail')));
       const isAir = p.facility_type === 'AIR_FREIGHT_STAGING' || (p.name && p.name.includes('Airport'));
-      const badgeColor = isICD ? '#2547C8' : isAir ? '#D97706' : '#027A48';
-      const badgeBg = isICD ? 'rgba(37,71,200,0.1)' : isAir ? 'rgba(217,119,6,0.1)' : 'rgba(2,122,72,0.1)';
+      const badgeColor = isICD ? '#2547C8' : isAir ? '#B54708' : '#3E6B4F';
+      const badgeBg = isICD ? 'rgba(37,71,200,0.1)' : isAir ? 'rgba(181,71,8,0.1)' : 'rgba(62,107,79,0.1)';
       const typeLabel = isICD ? 'INTERMODAL RAIL FREIGHT TERMINAL' : isAir ? 'AIR FREIGHT DRAYAGE STATION' : 'LOGISTICS HUB & DISTRIBUTION CENTER';
       const locode = p.locode || '—';
 
-      popup(coords, `<div style="${pStyle}border:1px solid ${badgeColor}40;min-width:260px;">
+      popup(coords, `<div style="${pStyle}border:1px solid ${badgeColor};min-width:260px;">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
           <span style="color:${badgeColor};font-size:10px;font-weight:700;letter-spacing:0.08em;">${typeLabel}</span>
-          <span style="background:${badgeBg};color:${badgeColor};padding:2px 8px;border-radius:4px;font-size:10px;font-weight:bold;font-family:'JetBrains Mono',monospace;">${htmlEsc(locode)}</span>
+          <span style="background:${badgeBg};color:${badgeColor};padding:2px 8px;border-radius:2px;font-size:10px;font-weight:bold;font-family:'IBM Plex Mono',monospace;">${htmlEsc(locode)}</span>
         </div>
         <div style="color:#16181D;font-size:15px;font-weight:bold;margin-bottom:6px;">${htmlEsc(p.name)}</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:11px;margin-bottom:8px;">
-          <div><span style="color:#5C5A54;font-size:9px;">FACILITY TYPE</span><br/><span style="color:#16181D;font-weight:600;">${htmlEsc(p.type_description || (isICD ? 'Intermodal Rail ICD' : isAir ? 'Airport Drayage' : 'Fulfillment Cross-Dock'))}</span></div>
-          <div><span style="color:#5C5A54;font-size:9px;">STATUS</span><br/><span style="color:#027A48;font-weight:600;">● OPERATIONAL</span></div>
+          <div><span style="color:#5A5D66;font-size:9px;">FACILITY TYPE</span><br/><span style="color:#16181D;font-weight:600;">${htmlEsc(p.type_description || (isICD ? 'Intermodal Rail ICD' : isAir ? 'Airport Drayage' : 'Fulfillment Cross-Dock'))}</span></div>
+          <div><span style="color:#5A5D66;font-size:9px;">STATUS</span><br/><span style="color:#3E6B4F;font-weight:600;">● OPERATIONAL</span></div>
         </div>
         <div style="font-size:10px;color:${badgeColor};background:${badgeBg};padding:5px 8px;border-radius:4px;border:1px solid ${badgeColor}25;">
           ${isICD ? 'Direct Rail Spur Connected • Dedicated Freight Corridor (DFC)' : isAir ? 'Direct Airport Airside Access • Bonded Cargo Staging' : 'Multi-Bay Commercial Truck Dock • Rapid Cross-Docking'}
@@ -2770,7 +2872,8 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
     setVis(['sdk-air','sdk-air-glow','sdk-air-atmo'], activeLayers.sdk_air === true);
     setVis(['sdk-intel','sdk-intel-glow','sdk-intel-atmo'], activeLayers.sdk_naval === true);
     setVis(['ports-glow', 'ports-layer', 'ports-label', 'airports-glow', 'airports-layer', 'warehouses-layer'], (activeLayers as any).ports !== false);
-    setVis(['routes-sea-glow', 'routes-sea', 'routes-sea-arrows', 'routes-air-glow', 'routes-air', 'routes-air-dash', 'routes-air-arrows', 'routes-road-glow', 'routes-road', 'routes-road-arrows', 'routes-rail-bed', 'routes-rail', 'routes-rail-core', 'routes-trucks-glow', 'routes-trucks-layer'], (activeLayers as any).routes !== false);
+    setVis(['routes-sea-glow', 'routes-sea', 'routes-sea-arrows', 'routes-air-glow', 'routes-air', 'routes-air-arrows', 'routes-road-glow', 'routes-road', 'routes-road-arrows', 'routes-rail-bed', 'routes-rail', 'routes-rail-core', 'routes-selected', 'routes-trucks-layer'], (activeLayers as any).routes !== false);
+    setVis(['live-assets-halo', 'live-assets-symbol'], (activeLayers as any).routes !== false);
     setVis(['disruptions-outer-pulse', 'disruptions-inner-ring', 'disruptions-core', 'disruptions-label'], (activeLayers as any).disruptions !== false);
     // Sweep layers always visible when data is present (controlled by useEffect)
     setVis([], true);
@@ -3005,17 +3108,16 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
     };
   }, [mapReady]);
 
-  // ── Live Moving Telemetry Markers (Step 4 — Repoint to useSSEPositions) ──
-  const { positionsList } = useSSEPositions();
-
-  useEffect(() => {
+  // ── Live Moving Telemetry Assets (Decoupled SSE + Native MapLibre GeoJSON Layer) ──
+  const flushLiveAssets = useCallback(() => {
     if (!mapReady || !mapRef.current) return;
     const map = mapRef.current;
-    const activeAssetIds = new Set<string>();
+    const src = map.getSource('live-assets') as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
 
-    // If live SSE telemetry is waiting or empty, synthesize initial positions
-    // along active routes for all multimodal corridors (TRUCKS, PLANES, SHIPS, TRAINS)!
-    const effectivePositions: PositionReport[] = [...positionsList];
+    const layersState = activeLayersRef.current as Record<string, boolean>;
+    const rawMap = latestSSEPositionsRef.current;
+    const effectivePositions: PositionReport[] = Object.values(rawMap);
     const candidateRoutes = (routesFeaturesRef.current && routesFeaturesRef.current.length > 0)
       ? routesFeaturesRef.current
       : (seaRoutesRef.current || []);
@@ -3026,9 +3128,6 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         const coords = r?.geometry?.coordinates;
         if (!Array.isArray(coords) || coords.length < 2) continue;
         const mode = String(r.properties?.mode || 'SEA').toUpperCase();
-
-        // Build corridor signature from endpoints to prevent dozens of overlapping
-        // simulated markers from stacking on identical corridors
         const startPt = coords[0];
         const endPt = coords[coords.length - 1];
         const corridorKey = `${mode}:${Math.round(startPt[0] * 10) / 10},${Math.round(startPt[1] * 10) / 10}->${Math.round(endPt[0] * 10) / 10},${Math.round(endPt[1] * 10) / 10}`;
@@ -3039,8 +3138,8 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         const pt = coords[midIdx];
         const nextPt = coords[Math.min(coords.length - 1, midIdx + 1)];
         const hdg = calculateBearing(pt[0], pt[1], nextPt[0], nextPt[1]);
-        const assetType = mode === 'ROAD' ? 'TRUCK' : mode === 'AIR' ? 'FLIGHT' : mode === 'RAIL' ? 'TRAIN' : 'VESSEL';
-        const assetId = String(r.properties?.vessel_mmsi || r.properties?.leg_id || `ROUTE-${mode}-${r.properties?.leg_id || Math.random().toString(36).substring(7)}`);
+        const assetType: FreightAsset = mode === 'ROAD' ? 'TRUCK' : mode === 'AIR' ? 'FLIGHT' : mode === 'RAIL' ? 'TRAIN' : 'VESSEL';
+        const assetId = String(r.properties?.vessel_mmsi || r.properties?.leg_id || `ROUTE-${mode}-${r.properties?.leg_id || seenCorridors.size}`);
         effectivePositions.push({
           asset_id: assetId,
           asset_type: assetType,
@@ -3058,10 +3157,14 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
       }
     }
 
+    const nextLookup = new Map<string, { pos: PositionReport; coords: [number, number]; assetType: FreightAsset }>();
+    const features: GeoJSON.Feature<GeoJSON.Point>[] = [];
+    const activeIds = new Set<string>();
+
     for (const pos of effectivePositions) {
       const rawAssetId = String(pos.asset_id ?? '');
       if (!rawAssetId) continue;
-      activeAssetIds.add(rawAssetId);
+      activeIds.add(rawAssetId);
 
       const targetLng = Number(pos.lon ?? pos.longitude);
       const targetLat = Number(pos.lat ?? pos.latitude);
@@ -3069,10 +3172,10 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
 
       const rawType = String(pos.asset_type || (pos as any).transit_mode || (pos as any).mode || (pos as any).type || '').toUpperCase();
       const rawIdUpper = rawAssetId.toUpperCase();
-      const matchedFeat = legToRouteFeatureRef.current.get(rawAssetId) || vesselToRouteFeatureRef.current.get(rawAssetId);
-      const matchedMode = String(matchedFeat?.properties?.mode || '').toUpperCase();
+      const assignedFeat = legToRouteFeatureRef.current.get(rawAssetId) || vesselToRouteFeatureRef.current.get(rawAssetId);
+      const matchedMode = String(assignedFeat?.properties?.mode || '').toUpperCase();
 
-      let normType: 'VESSEL' | 'TRUCK' | 'FLIGHT' | 'TRAIN' = 'VESSEL';
+      let normType: FreightAsset = 'VESSEL';
       if (rawType === 'VESSEL' || rawType === 'SEA' || rawType === 'SHIP' || rawType === 'BOAT' || rawType === 'OCEAN' || rawType === 'MARITIME') {
         normType = 'VESSEL';
       } else if (rawType === 'TRUCK' || rawType === 'ROAD' || rawType === 'DRAYAGE' || rawType === 'HIGHWAY') {
@@ -3097,194 +3200,143 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         normType = 'TRAIN';
       } else if (rawIdUpper.startsWith('F-') || rawIdUpper.startsWith('A-') || rawIdUpper.includes('FLIGHT')) {
         normType = 'FLIGHT';
-      } else {
-        normType = 'VESSEL';
       }
 
-      const heading = pos.heading_deg != null && !isNaN(Number(pos.heading_deg)) && Number(pos.heading_deg) !== 511
+      const isVisible =
+        layersState.routes !== false &&
+        (normType === 'VESSEL' ? layersState.maritime !== false : true);
+      if (!isVisible) continue;
+
+      const headingRaw = pos.heading_deg != null && !isNaN(Number(pos.heading_deg)) && Number(pos.heading_deg) !== 511
         ? Number(pos.heading_deg)
         : 0;
 
-      // Check layer visibility based on operator toggles (flights and trucks visible with routes)
-      const isVisible =
-        (activeLayers as any).routes !== false &&
-        (normType === 'VESSEL' ? (activeLayers as any).maritime !== false : true);
-
-      // Align marker with the route line pointing forward towards destination (Swiggy / Zomato style)
+      // Cached projection onto route geometry (only recomputes when coordinates move)
+      const cached = projectionCacheRef.current.get(rawAssetId);
       let effectiveLng = targetLng;
       let effectiveLat = targetLat;
-      let alignedHeading = heading;
+      let alignedHeading = headingRaw;
 
-      const assignedFeat = legToRouteFeatureRef.current.get(rawAssetId) || vesselToRouteFeatureRef.current.get(rawAssetId);
-      const modeRoutes = (routesFeaturesRef.current || []).filter((f: any) => {
-        const m = f?.properties?.mode;
-        if (normType === 'VESSEL') return m === 'SEA';
-        if (normType === 'TRUCK') return m === 'ROAD';
-        if (normType === 'TRAIN') return m === 'RAIL';
-        if (normType === 'FLIGHT') return m === 'AIR';
-        return true;
+      if (
+        cached &&
+        Math.abs(cached.rawLng - targetLng) < 1e-5 &&
+        Math.abs(cached.rawLat - targetLat) < 1e-5
+      ) {
+        effectiveLng = cached.snappedLng;
+        effectiveLat = cached.snappedLat;
+        alignedHeading = cached.bearing;
+      } else {
+        const preferred = assignedFeat || cached?.matchedFeature;
+        let candidates: any[] = [];
+        if (preferred) {
+          candidates = [preferred];
+        } else if (routesFeaturesRef.current.length > 0) {
+          const targetMode = normType === 'VESSEL' ? 'SEA' : normType === 'TRUCK' ? 'ROAD' : normType === 'TRAIN' ? 'RAIL' : 'AIR';
+          candidates = routesFeaturesRef.current.filter((f: any) => f?.properties?.mode === targetMode);
+          if (candidates.length === 0) candidates = routesFeaturesRef.current;
+        }
+        const proj = candidates.length > 0 ? projectPointToLineFeatures(candidates, targetLng, targetLat, preferred) : null;
+        if (proj) {
+          effectiveLng = proj.snappedCoords[0];
+          effectiveLat = proj.snappedCoords[1];
+          alignedHeading = proj.bearing;
+          projectionCacheRef.current.set(rawAssetId, {
+            rawLng: targetLng,
+            rawLat: targetLat,
+            snappedLng: effectiveLng,
+            snappedLat: effectiveLat,
+            bearing: alignedHeading,
+            matchedFeature: proj.feature,
+          });
+        } else {
+          if (cached && (Math.abs(targetLng - cached.rawLng) > 1e-4 || Math.abs(targetLat - cached.rawLat) > 1e-4)) {
+            alignedHeading = calculateBearing(cached.rawLng, cached.rawLat, targetLng, targetLat);
+          }
+          projectionCacheRef.current.set(rawAssetId, {
+            rawLng: targetLng,
+            rawLat: targetLat,
+            snappedLng: effectiveLng,
+            snappedLat: effectiveLat,
+            bearing: alignedHeading,
+          });
+        }
+      }
+
+      const iconId =
+        normType === 'VESSEL'
+          ? 'live-vessel'
+          : normType === 'TRUCK'
+            ? 'live-truck'
+            : normType === 'FLIGHT'
+              ? 'live-flight'
+              : 'live-train';
+
+      nextLookup.set(rawAssetId, {
+        pos,
+        coords: [effectiveLng, effectiveLat],
+        assetType: normType,
       });
 
-      const candidateRoutes = assignedFeat ? [assignedFeat] : (modeRoutes.length > 0 ? modeRoutes : routesFeaturesRef.current || []);
-      const proj = projectPointToLineFeatures(candidateRoutes, targetLng, targetLat, assignedFeat);
-      if (proj) {
-        effectiveLng = proj.snappedCoords[0];
-        effectiveLat = proj.snappedCoords[1];
-        alignedHeading = proj.bearing;
-      } else if (heading != null && !isNaN(Number(heading)) && Number(heading) > 0) {
-        alignedHeading = Number(heading);
-      }
-
-      const existing = liveMarkersRef.current.get(rawAssetId);
-
-      if (existing) {
-        existing.latestPos = pos;
-        existing.el.style.display = isVisible ? 'block' : 'none';
-        if (existing.badgeEl && pos.provenance) {
-          const isSim = pos.provenance === 'SIMULATED' || pos.provenance === 'REPLAYED' || (pos as any).is_fallback;
-          if (isSim) {
-            existing.badgeEl.innerHTML = getProvenanceBadgeHtml(pos.provenance, 'xs');
-            existing.badgeEl.style.display = 'block';
-          } else {
-            existing.badgeEl.style.display = 'none';
-          }
-        }
-
-        const [startLng, startLat] = existing.currentCoords;
-        const dist = Math.hypot(effectiveLng - startLng, effectiveLat - startLat);
-
-        // If not aligned to a specific route feature and actively moving, derive direction from movement
-        if (!proj && dist > 0.0001) {
-          alignedHeading = calculateBearing(startLng, startLat, effectiveLng, effectiveLat);
-        }
-
-        // Smooth rotation transition over 4 seconds taking the shortest angular path
-        const targetHeading = shortestAngle(existing.currentHeading, alignedHeading);
-        existing.innerEl.style.transition = 'transform 4s linear';
-        existing.innerEl.style.transform = `rotate(${targetHeading}deg)`;
-        existing.currentHeading = targetHeading;
-
-        // Smooth coordinates glide over 4 seconds (interpolates between ~5s updates)
-        if (dist > 0.00001) {
-          if (existing.animId) cancelAnimationFrame(existing.animId);
-          existing.targetCoords = [effectiveLng, effectiveLat];
-          const startTime = performance.now();
-          const duration = 4000;
-
-          const glide = (now: number) => {
-            const elapsed = now - startTime;
-            const progress = Math.min(1, elapsed / duration);
-            const curLng = startLng + (effectiveLng - startLng) * progress;
-            const curLat = startLat + (effectiveLat - startLat) * progress;
-            existing.currentCoords = [curLng, curLat];
-            existing.marker.setLngLat([curLng, curLat]);
-            if (progress < 1) {
-              existing.animId = requestAnimationFrame(glide);
-            }
-          };
-          existing.animId = requestAnimationFrame(glide);
-        }
-
-        existing.el.title = `${normType}: ${rawAssetId}${pos.speed_knots ? ` (${Number(pos.speed_knots).toFixed(1)} kts)` : ''}`;
-      } else {
-        // Create new DOM marker with refined 26px compact container and sleek margin
-        const el = document.createElement('div');
-        el.className = `nexa-live-marker nexa-marker-${normType.toLowerCase()}`;
-        el.style.width = '26px';
-        el.style.height = '26px';
-        el.style.cursor = 'pointer';
-        el.style.position = 'absolute';
-        el.style.top = '0';
-        el.style.left = '0';
-        el.style.margin = '0';
-        el.style.padding = '0';
-        el.style.willChange = 'transform';
-        el.style.pointerEvents = 'auto';
-        el.style.display = isVisible ? 'block' : 'none';
-        el.title = `${normType}: ${rawAssetId}${pos.speed_knots ? ` (${Number(pos.speed_knots).toFixed(1)} kts)` : ''}`;
-
-        const innerEl = document.createElement('div');
-        innerEl.className = 'nexa-marker-icon-wrapper';
-        innerEl.style.width = '100%';
-        innerEl.style.height = '100%';
-        innerEl.style.display = 'flex';
-        innerEl.style.alignItems = 'center';
-        innerEl.style.justifyContent = 'center';
-        innerEl.style.transform = `rotate(${alignedHeading}deg)`;
-        innerEl.style.transition = 'transform 4s linear';
-        innerEl.style.filter = 'drop-shadow(0 1.5px 3px rgba(0,0,0,0.22))';
-        innerEl.innerHTML = getAssetMarkerSvg(normType, 0, pos.speed_knots, 'nominal', 26);
-        el.appendChild(innerEl);
-
-        // Attach provenance badge overlay cleanly below marker when feed is in fallback/simulated
-        const badgeEl = document.createElement('div');
-        badgeEl.className = 'nexa-marker-provenance-overlay';
-        badgeEl.style.position = 'absolute';
-        badgeEl.style.bottom = '-4px';
-        badgeEl.style.left = '50%';
-        badgeEl.style.transform = 'translateX(-50%)';
-        badgeEl.style.pointerEvents = 'none';
-        badgeEl.style.zIndex = '5';
-        badgeEl.style.whiteSpace = 'nowrap';
-        const isSimulated = pos.provenance === 'SIMULATED' || pos.provenance === 'REPLAYED' || (pos as any).is_fallback;
-        badgeEl.style.display = isSimulated ? 'block' : 'none';
-        if (isSimulated && pos.provenance) {
-          badgeEl.innerHTML = getProvenanceBadgeHtml(pos.provenance, 'xs');
-        }
-        el.appendChild(badgeEl);
-
-        const marker = new maplibregl.Marker({
-          element: el,
-          anchor: 'center',
-        })
-          .setLngLat([effectiveLng, effectiveLat])
-          .addTo(map);
-
-        const record: LiveMarkerRecord = {
-          marker,
-          el,
-          innerEl,
-          badgeEl,
-          currentCoords: [effectiveLng, effectiveLat],
-          targetCoords: [effectiveLng, effectiveLat],
-          currentHeading: alignedHeading,
-          assetType: normType,
-          assetId: rawAssetId,
-          latestPos: pos,
-        };
-
-        // Wire marker click to open shipment inspector
-        el.addEventListener('click', (e: any) => {
-          e.stopPropagation();
-          const currentCoord = liveMarkersRef.current.get(rawAssetId)?.currentCoords || [effectiveLng, effectiveLat];
-          const latest = liveMarkersRef.current.get(rawAssetId)?.latestPos || pos;
-          handleMarkerClick(latest, currentCoord, normType);
-        });
-
-        liveMarkersRef.current.set(rawAssetId, record);
-      }
+      features.push({
+        type: 'Feature',
+        geometry: {
+          type: 'Point',
+          coordinates: [effectiveLng, effectiveLat],
+        },
+        properties: {
+          asset_id: rawAssetId,
+          asset_type: normType,
+          icon_id: iconId,
+          heading: alignedHeading,
+          speed_knots: pos.speed_knots ?? 0,
+          provenance: pos.provenance || 'SIMULATED',
+          source: pos.source || 'SSE',
+        },
+      });
     }
 
-    // Prune stale markers that are no longer in telemetry stream
-    for (const [id, record] of liveMarkersRef.current.entries()) {
-      if (!activeAssetIds.has(id)) {
-        if (record.animId) cancelAnimationFrame(record.animId);
-        record.marker.remove();
-        liveMarkersRef.current.delete(id);
-      }
+    for (const id of projectionCacheRef.current.keys()) {
+      if (!activeIds.has(id)) projectionCacheRef.current.delete(id);
     }
-    entityCountsRef.current.moving = liveMarkersRef.current.size;
+
+    livePositionsByIdRef.current = nextLookup;
+    src.setData({ type: 'FeatureCollection', features } as never);
+    entityCountsRef.current.moving = features.length;
     reportEntityCounts();
-  }, [mapReady, positionsList, activeLayers, handleMarkerClick, routesLoadedVer, reportEntityCounts]);
+  }, [mapReady, reportEntityCounts]);
 
-  // Clean up all markers on map unmount
+  const scheduleLiveAssetsFlush = useCallback(() => {
+    if (liveRafRef.current != null) return;
+    liveRafRef.current = requestAnimationFrame(() => {
+      liveRafRef.current = null;
+      flushLiveAssets();
+    });
+  }, [flushLiveAssets]);
+
+  const handleSSEPositionsUpdate = useCallback((nextPositions: Record<string, PositionReport>) => {
+    latestSSEPositionsRef.current = nextPositions;
+    scheduleLiveAssetsFlush();
+  }, [scheduleLiveAssetsFlush]);
+
+  const { positionsRef: ssePositionsRef } = useSSEPositions({
+    emitReactState: false,
+    onPositionsUpdate: handleSSEPositionsUpdate,
+  });
+
+  useEffect(() => {
+    if (!mapReady) return;
+    latestSSEPositionsRef.current = ssePositionsRef.current;
+    scheduleLiveAssetsFlush();
+  }, [mapReady, routesLoadedVer, (activeLayers as any).routes, (activeLayers as any).maritime, ssePositionsRef, scheduleLiveAssetsFlush]);
+
+  // Cancel pending live-asset animation frame on unmount
   useEffect(() => {
     return () => {
-      for (const record of liveMarkersRef.current.values()) {
-        if (record.animId) cancelAnimationFrame(record.animId);
-        record.marker.remove();
+      if (liveRafRef.current != null) {
+        cancelAnimationFrame(liveRafRef.current);
+        liveRafRef.current = null;
       }
-      liveMarkersRef.current.clear();
+      hoverPopupRef.current?.remove();
     };
   }, []);
 
@@ -3486,7 +3538,7 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         map.addLayer({ id: lineLayerId, type: 'line', source: sourceId, paint: { 'line-color': poly.color, 'line-width': 2.5, 'line-dasharray': [6, 3] } });
       }
       if (!map.getLayer(labelLayerId)) {
-        map.addLayer({ id: labelLayerId, type: 'symbol', source: `${sourceId}-label`, layout: { 'text-field': ['get', 'name'], 'text-size': 11, 'text-allow-overlap': true, 'text-ignore-placement': true }, paint: { 'text-color': poly.color, 'text-halo-color': 'rgba(246,247,244,0.95)', 'text-halo-width': 2 } });
+        map.addLayer({ id: labelLayerId, type: 'symbol', source: `${sourceId}-label`, layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 11, 'text-allow-overlap': false, 'text-optional': true }, paint: { 'text-color': poly.color, 'text-halo-color': 'rgba(246,247,244,0.95)', 'text-halo-width': 2 } });
       }
     });
   }, [mapReady, drawnPolygons]);
@@ -3811,9 +3863,9 @@ function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMo
         layout: {
           'text-field': ['get', 'label'],
           'text-size': 11,
-          'text-font': ['Open Sans Bold'],
+          'text-font': ['Noto Sans Bold'],
           'text-offset': [0, 1.6],
-          'text-allow-overlap': true,
+          'text-allow-overlap': false,
         },
         paint: { 'text-color': '#FFB300', 'text-halo-color': '#0C0E1A', 'text-halo-width': 1.5 },
       });

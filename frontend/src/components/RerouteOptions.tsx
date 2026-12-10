@@ -98,28 +98,16 @@ export default function RerouteOptions({
     <section
       aria-label="Reroute options"
       style={{
-        position: 'absolute',
-        inset: 0,
-        zIndex: 1070,
-        background: 'rgba(246, 247, 244, 0.05)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
+        width: '100%',
+        color: 'var(--ink)',
       }}
-      onClick={onClose}
     >
       <div
         style={{
           background: 'var(--paper)',
-          border: '1px solid var(--border-hairline)',
-          borderRadius: 'var(--radius-sm)',
-          width: 'min(920px, calc(100vw - 32px))',
-          maxHeight: 'calc(100vh - 48px)',
-          overflowY: 'auto',
+          width: '100%',
           color: 'var(--ink)',
-          padding: 14,
         }}
-        onClick={(e) => e.stopPropagation()}
       >
         <header
           style={{
@@ -197,7 +185,7 @@ export default function RerouteOptions({
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
             gap: 10,
           }}
         >

@@ -8,7 +8,7 @@ import {
   inrRow,
   setWaybillRate,
 } from './waybill'
-import { freightMarkerHtml, freightNodeHtml, flatCirclePaint, CHARTROOM } from './freightMarkers'
+import { freightMarkerHtml, freightNodeHtml, flatCirclePaint, CHARTROOM, ASSET_PALETTE } from './freightMarkers'
 
 afterEach(() => setWaybillRate(null))
 
@@ -138,9 +138,9 @@ describe('freightMarkerHtml', () => {
     }
   })
 
-  it('fills every mode with cobalt rather than a neon hue', () => {
+  it('fills each mode with its ASSET_PALETTE color rather than a neon hue', () => {
     for (const a of ['VESSEL', 'TRUCK', 'FLIGHT', 'TRAIN'] as const) {
-      expect(freightMarkerHtml(a)).toContain(CHARTROOM.cobalt)
+      expect(freightMarkerHtml(a)).toContain(ASSET_PALETTE[a].fill)
     }
     // the old neon palette is gone
     const all = (['VESSEL', 'TRUCK', 'FLIGHT', 'TRAIN'] as const).map((a) => freightMarkerHtml(a)).join('')

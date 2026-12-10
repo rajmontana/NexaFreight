@@ -103,9 +103,14 @@ async def list_alerts(
     open_filters = [Alert.status == AlertStatus.OPEN]
     if severity:
         open_filters.append(Alert.severity == severity)
-    open_count = (
-        await session.execute(select(func.count(Alert.id)).where(*open_filters))
-    ).scalar() or 0
+    open_count, open_exposure_usd = (
+        await session.execute(
+            select(
+                func.count(Alert.id),
+                func.coalesce(func.sum(Alert.financial_exposure), 0.0),
+            ).where(*open_filters)
+        )
+    ).one()
 
     # touch disruption relationship within the greenlet
     for alert in alerts:
@@ -113,8 +118,9 @@ async def list_alerts(
     return AlertsResponse(
         alerts=[_alert_out(a) for a in alerts],
         total=int(total or 0),
-        open_count=int(open_count),
+        open_count=int(open_count or 0),
         total_exposure_usd=round(float(total_exposure_usd or 0.0), 2),
+        open_exposure_usd=round(float(open_exposure_usd or 0.0), 2),
     )
 
 

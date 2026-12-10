@@ -61,7 +61,7 @@ type PortFeat = { properties?: { locode?: string; un_locode?: string; name?: str
 function congestionLabel(idx: number): { label: string; color: string } {
   if (idx < 0.9) return { label: `LOW · ${idx.toFixed(2)}×`, color: 'var(--moss-positive)' };
   if (idx <= 1.2) return { label: `MODERATE · ${idx.toFixed(2)}×`, color: 'var(--cobalt)' };
-  if (idx <= 1.5) return { label: `ELEVATED · ${idx.toFixed(2)}×`, color: '#B54708' };
+  if (idx <= 1.5) return { label: `ELEVATED · ${idx.toFixed(2)}×`, color: 'var(--amber-warning)' };
   return { label: `SEVERE · ${idx.toFixed(2)}×`, color: 'var(--oxide-risk)' };
 }
 
@@ -96,7 +96,7 @@ function LiveTransitStatusStrip({ shipment, portFeats, p50Hours }: { shipment: S
   const variance = Math.abs(slipH) > 0.05
     ? `${slipH > 0 ? '+' : '−'}${Math.abs(slipH).toFixed(1)} h`
     : 'ON PLAN';
-  const varianceTone = slipH > 2 ? 'var(--oxide-risk)' : slipH > 0.5 ? '#B54708' : 'var(--moss-positive)';
+  const varianceTone = slipH > 2 ? 'var(--oxide-risk)' : slipH > 0.5 ? 'var(--amber-warning)' : 'var(--moss-positive)';
   const varianceFlag = slipH > 2 ? ' · ETA_WARN' : slipH > 0.5 ? ' · WATCH' : '';
 
   // CURRENT CORRIDOR — active leg else next planned leg

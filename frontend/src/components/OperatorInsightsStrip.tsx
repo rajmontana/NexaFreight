@@ -32,28 +32,28 @@ function withTimeout<T>(p: Promise<T>, ms = 12000): Promise<T> {
   ]);
 }
 
-const INK = '#16181D';
-const COBALT = '#2547C8';
-const HAIR = '#D4D5D0';
-const MUTED = '#4B515D';
-const GHOST = '#797E8B';
-const GREEN = '#027A48';
-const AMBER = '#B54708';
-const RED = '#B42318';
+const INK = 'var(--ink)';
+const COBALT = 'var(--cobalt)';
+const HAIR = 'var(--border-hairline)';
+const MUTED = 'var(--text-secondary)';
+const GHOST = 'var(--text-secondary)';
+const GREEN = 'var(--moss-positive)';
+const AMBER = 'var(--amber-warning)';
+const RED = 'var(--oxide-risk)';
 
 function Card({
   label,
   value,
   sub,
   tone,
-  maxWidth = 200,
+  valueFontSize = 14,
   onClick,
 }: {
   label: string;
   value: string;
   sub?: string;
   tone?: string;
-  maxWidth?: number;
+  valueFontSize?: number;
   onClick?: () => void;
 }) {
   return (
@@ -63,30 +63,27 @@ function Card({
       style={{
         pointerEvents: 'auto',
         cursor: onClick ? 'pointer' : 'default',
-        background: 'rgba(246, 247, 244, 0.95)',
+        background: 'rgba(246, 247, 244, 0.96)',
         border: `1px solid ${HAIR}`,
         borderRadius: 3,
-        padding: '8px 12px',
-        minWidth: 156,
-        maxWidth,
+        padding: '7px 11px',
         fontFamily: 'var(--font-mono)',
         boxShadow: 'none',
+        flexShrink: 0,
       }}
       title={`${label} — click to inspect`}
     >
-      <div style={{ fontSize: 8.5, letterSpacing: '0.14em', color: GHOST, marginBottom: 3 }}>
+      <div style={{ fontSize: 8.5, letterSpacing: '0.14em', color: GHOST, marginBottom: 3, whiteSpace: 'nowrap' }}>
         {label}
       </div>
       <div
         style={{
-          fontSize: 14,
+          fontSize: valueFontSize,
           fontWeight: 600,
           color: tone ?? INK,
           fontVariantNumeric: 'tabular-nums',
-          lineHeight: 1.2,
+          lineHeight: 1.25,
           whiteSpace: 'nowrap',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
         }}
       >
         {value}
@@ -96,12 +93,10 @@ function Card({
           style={{
             fontSize: 9,
             color: MUTED,
-            letterSpacing: '0.05em',
+            letterSpacing: '0.04em',
             marginTop: 2,
             fontVariantNumeric: 'tabular-nums',
             whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
           }}
         >
           {sub}
@@ -253,7 +248,7 @@ export default function OperatorInsightsStrip() {
         value={hasModes ? `${seaCount} SEA · ${airCount} AIR · ${railCount} RAIL · ${roadCount} ROAD` : `${summary?.total_shipments ?? 0} ACTIVE`}
         sub={`${summary?.in_transit ?? 0} IN TRANSIT · ${summary?.delivered ?? 0} DELIVERED`}
         tone={COBALT}
-        maxWidth={270}
+        valueFontSize={12.5}
         onClick={() => router.push('/shipments')}
       />
     </div>

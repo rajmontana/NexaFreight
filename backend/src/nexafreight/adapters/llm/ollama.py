@@ -65,7 +65,7 @@ class OllamaAdapter:
             logger.debug("ollama package not installed; OllamaAdapter unavailable")
             return False
 
-    async def complete(self, prompt: str) -> str | None:
+    async def complete(self, prompt: str, *, max_tokens: int = 1024) -> str | None:
         """Get a completion from the local Ollama server.
 
         Returns None on any error (never raises).
@@ -80,7 +80,7 @@ class OllamaAdapter:
                 client.chat(
                     model=self._model,
                     messages=[{"role": "user", "content": prompt}],
-                    options={"temperature": 0.1, "num_predict": 512},
+                    options={"temperature": 0.1, "num_predict": max_tokens},
                 ),
                 timeout=30.0,  # generous timeout for local inference
             )
@@ -128,7 +128,7 @@ class OllamaAdapter:
                         {"role": "user", "content": prompt},
                     ],
                     format="json",
-                    options={"temperature": 0.0, "num_predict": 512},
+                    options={"temperature": 0.0, "num_predict": 1024},
                 ),
                 timeout=30.0,
             )

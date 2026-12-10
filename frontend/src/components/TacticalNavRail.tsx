@@ -44,12 +44,13 @@ function TacticalNavRailComponent({
 }: TacticalNavRailProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user: authUser, clearAuth } = useAuthStore();
+  const { user: authUser, clearAuth, isAuthenticated, isHydrated } = useAuthStore();
   const currentUser = propUser !== undefined ? propUser : authUser;
 
   const [internalAlertCount, setInternalAlertCount] = useState<number>(0);
 
   useEffect(() => {
+    if (!isHydrated || !isAuthenticated) return;
     let cancelled = false;
     const fetchCount = async () => {
       try {
@@ -65,7 +66,7 @@ function TacticalNavRailComponent({
       cancelled = true;
       clearInterval(iv);
     };
-  }, []);
+  }, [isHydrated, isAuthenticated]);
 
   const effectiveAlertCount = propAlertCount !== undefined ? propAlertCount : internalAlertCount;
 
@@ -82,8 +83,9 @@ function TacticalNavRailComponent({
     return () => window.removeEventListener('keydown', handler);
   }, [router]);
 
-  // Don't render the rail on login screen
+  // Auth gate & route guard: do not flash rail on login screen or before auth hydration
   if (pathname === '/login') return null;
+  if (!isHydrated || !isAuthenticated) return null;
 
   const navItems: NavItemDef[] = [
     {
@@ -145,7 +147,7 @@ function TacticalNavRailComponent({
 
   return (
     <aside
-      className="fixed left-0 top-0 bottom-0 w-[58px] z-[1060] flex flex-col justify-between items-center py-3 select-none"
+      className="fixed left-0 top-0 bottom-0 w-[58px] z-[1060] flex flex-col justify-between items-center pt-3 pb-4 overflow-y-auto select-none"
       style={{
         backgroundColor: 'var(--paper)',
         borderRight: '1px solid var(--border-hairline)',
@@ -157,7 +159,7 @@ function TacticalNavRailComponent({
       <div className="flex flex-col items-center gap-3 w-full">
         <Link
           href="/"
-          className="w-9 h-9 flex items-center justify-center rounded-[3px] transition-transform hover:scale-105 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cobalt)] overflow-hidden shadow-sm"
+          className="w-9 h-9 flex items-center justify-center rounded-[3px] transition-transform hover:scale-105 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cobalt)] overflow-hidden"
           title="NexaFreight Control Tower"
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -217,7 +219,7 @@ function TacticalNavRailComponent({
                 {/* Badge if present (e.g. active alerts) */}
                 {item.badge !== undefined && (
                   <span
-                    className="absolute -top-1 -right-1 px-1 min-w-[15px] h-[15px] flex items-center justify-center rounded-[2px] font-mono text-[9px] font-bold text-white"
+                    className="absolute -top-1 -right-1 px-1 min-w-[15px] h-[15px] flex items-center justify-center rounded-[2px] font-mono text-[9px] font-bold tabular-nums text-white"
                     style={{ backgroundColor: 'var(--oxide-risk)' }}
                   >
                     {item.badge}
@@ -251,7 +253,7 @@ function TacticalNavRailComponent({
       </div>
 
       {/* Bottom: Operator Profile & Session Action */}
-      <div className="flex flex-col items-center gap-2 w-full px-1">
+      <div className="flex flex-col items-center gap-2 w-full px-1 pt-2 flex-shrink-0">
         <div className="w-6 h-[1px]" style={{ backgroundColor: 'var(--border-hairline)' }} />
 
         {/* User Monogram */}
@@ -287,7 +289,7 @@ function TacticalNavRailComponent({
         {/* Logout */}
         <button
           onClick={handleLogout}
-          className="w-8 h-8 flex items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:text-[var(--oxide-risk)] hover:bg-black/5 transition-colors"
+          className="w-9 h-9 mb-0.5 flex items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:text-[var(--oxide-risk)] hover:bg-black/5 transition-colors"
           title="Sign Out"
           aria-label="Sign Out"
         >

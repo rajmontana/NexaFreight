@@ -3,6 +3,7 @@
 import { memo } from 'react';
 import { Ship, Truck, Train, Plane, AlertTriangle, CheckCircle2, ArrowRight } from 'lucide-react';
 import type { Leg, TransportMode, Alert } from '@/lib/nexafreight';
+import { formatInr, usdToInr } from '@/lib/format/inr';
 import ProvenanceBadge from './ProvenanceBadge';
 
 interface ShipmentMilestoneTrackerProps {
@@ -107,8 +108,8 @@ function ShipmentMilestoneTracker({
             <span className="font-bold text-[var(--oxide-risk)] font-mono">
               {alerts[0].disruption_type || 'DISRUPTION DETECTED'}
             </span>
-            <span className="text-[10px] text-[var(--text-secondary)] font-mono mt-0.5">
-              Financial Exposure: ₹{alerts[0].financial_exposure.toLocaleString('en-IN')} · Active security / bottleneck alert
+            <span className="text-[10px] text-[var(--text-secondary)] font-mono mt-0.5 tabular-nums">
+              Financial Exposure: {formatInr(usdToInr(alerts[0].financial_exposure || 0))} · Active security / bottleneck alert
             </span>
           </div>
         </div>

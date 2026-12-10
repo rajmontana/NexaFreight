@@ -24,6 +24,7 @@ network semantic SQL, network refusal, and network fallback) records SHA-256
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import re
@@ -185,6 +186,28 @@ def _get_configured_adapters() -> list[Any]:
         adapters.append(ollama)
 
     return adapters
+
+
+COPILOT_MAX_TOKENS = 1024
+
+
+async def _call_adapter_complete(
+    adapter: Any,
+    prompt: str,
+    *,
+    max_tokens: int = COPILOT_MAX_TOKENS,
+) -> str | None:
+    """Invoke adapter.complete with max_tokens when supported by its signature."""
+    complete_fn = adapter.complete
+    try:
+        sig = inspect.signature(complete_fn)
+        if "max_tokens" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            return await complete_fn(prompt, max_tokens=max_tokens)
+    except (TypeError, ValueError):
+        pass
+    return await complete_fn(prompt)
 
 
 def _resolve_adapters(adapter: Any = None) -> list[Any]:
@@ -385,7 +408,9 @@ async def answer_shipment_question(
 
     for ad in adapters_to_try:
         try:
-            raw_answer = await ad.complete(full_prompt)
+            raw_answer = await _call_adapter_complete(
+                ad, full_prompt, max_tokens=COPILOT_MAX_TOKENS
+            )
             if raw_answer:
                 answer = raw_answer.strip()
                 _record_llm_audit(
@@ -1139,7 +1164,9 @@ async def run_network_semantic_pipeline(
         )
         for ad in adapters_to_try:
             try:
-                raw_answer = await ad.complete(synth_prompt)
+                raw_answer = await _call_adapter_complete(
+                    ad, synth_prompt, max_tokens=COPILOT_MAX_TOKENS
+                )
                 if raw_answer:
                     answer = raw_answer.strip()
                     _record_llm_audit(

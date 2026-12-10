@@ -74,7 +74,7 @@ class GeminiAdapter:
                 deduped.append(m)
         return deduped
 
-    async def complete(self, prompt: str) -> str | None:
+    async def complete(self, prompt: str, *, max_tokens: int = 1024) -> str | None:
         """Get a text completion with candidate model fallback. Never raises."""
         if not self.available:
             return None
@@ -87,7 +87,7 @@ class GeminiAdapter:
             logger.warning("Gemini configuration failed: %s", cfg_err)
             return None
 
-        config = types.GenerateContentConfig(temperature=0.1, max_output_tokens=512)
+        config = types.GenerateContentConfig(temperature=0.1, max_output_tokens=max_tokens)
         for m_name in self._candidate_models():
             try:
                 response = await asyncio.wait_for(
@@ -129,7 +129,7 @@ class GeminiAdapter:
 
         config = types.GenerateContentConfig(
             temperature=0.0,
-            max_output_tokens=512,
+            max_output_tokens=1024,
             response_mime_type="application/json",
             response_schema=response_schema,
             system_instruction=system_instruction,

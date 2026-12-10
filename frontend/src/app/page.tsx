@@ -221,31 +221,33 @@ function OverviewCockpit() {
           }}
         >
           {/* Left: Overview Title & System Health */}
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src="/nexafreight-mark.svg" alt="NexaFreight" className="w-5 h-5 rounded-[2px]" />
-              <span className="font-ui text-[13px] font-bold tracking-wider text-[var(--ink)]">
+              <img src="/nexafreight-mark.svg" alt="NexaFreight" className="w-5 h-5 rounded-[2px] flex-shrink-0" />
+              <span className="font-ui text-[13px] font-bold tracking-wider text-[var(--ink)] whitespace-nowrap">
                 CONTROL TOWER
               </span>
-              <span className="text-[var(--border-hairline)]">/</span>
-              <span className="hidden sm:inline font-mono text-[10px] text-[var(--text-secondary)]">
+              <span className="hidden xl:inline text-[var(--border-hairline)]">/</span>
+              <span className="hidden xl:inline font-mono text-[10px] text-[var(--text-secondary)] truncate">
                 LIVE AIS FLEET & MARITIME TELEMETRY
               </span>
             </div>
 
-            <span className="hidden md:inline-flex items-center gap-1.5 font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--moss-positive)]">
+            <span className="hidden md:inline-flex items-center gap-1.5 font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--moss-positive)] whitespace-nowrap flex-shrink-0">
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--moss-positive)] animate-pulse" />
               SAT-LINK: NOMINAL
             </span>
           </div>
 
-          {/* Center: Real telemetry counters */}
-          <div className="hidden xl:flex items-center gap-5 text-[10px] font-mono tracking-wider text-[var(--text-secondary)]">
+          {/* Center: Real telemetry counters — visible across desktop & tablet viewports */}
+          <div className="hidden sm:flex items-center gap-3 xl:gap-5 text-[10px] font-mono tracking-wider text-[var(--text-secondary)] tabular-nums flex-shrink-0">
             <ActiveEntityCount count={entityCount} />
             <ZuluClock />
             <UptimeClock />
-            <ProvenanceChip provenance="REAL" size="sm" />
+            <span className="hidden md:inline-flex">
+              <ProvenanceChip provenance="REAL" size="sm" />
+            </span>
           </div>
 
           {/* Right: Tools & Drawers */}
@@ -266,7 +268,7 @@ function OverviewCockpit() {
               <AlertTriangle className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">ALERTS</span>
               {activeAlertCount > 0 && (
-                <span className="px-1 min-w-[14px] h-[14px] flex items-center justify-center rounded-[2px] font-mono text-[9px] font-bold bg-[var(--oxide-risk)] text-white">
+                <span className="px-1 min-w-[14px] h-[14px] flex items-center justify-center rounded-[2px] font-mono text-[9px] font-bold tabular-nums bg-[var(--oxide-risk)] text-white">
                   {activeAlertCount}
                 </span>
               )}
@@ -330,7 +332,7 @@ function OverviewCockpit() {
 
             {/* Bottom-left: Coordinate Readout & Scale */}
             <div
-              className="absolute bottom-6 left-4 z-[1030] flex flex-col gap-1 text-[10px] font-mono select-none"
+              className="absolute bottom-4 left-4 z-[1030] flex flex-col gap-1 text-[10px] font-mono tabular-nums select-none"
               style={{ color: 'var(--text-secondary)' }}
             >
               <div
@@ -406,7 +408,7 @@ function OverviewCockpit() {
                   DISRUPTIONS & RECOVERY
                 </h2>
                 {activeAlertCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-[2px] bg-[var(--oxide-risk)] text-white text-[10px] font-mono font-bold">
+                  <span className="px-1.5 py-0.5 rounded-[2px] bg-[var(--oxide-risk)] text-white text-[10px] font-mono font-bold tabular-nums">
                     {activeAlertCount}
                   </span>
                 )}

@@ -153,12 +153,12 @@ export default function BackendColdStartBanner() {
   return (
     <aside
       aria-label="Backend Service Status"
-      className="fixed bottom-4 right-4 z-50 max-w-md p-3.5 rounded-[4px] shadow-lg border backdrop-blur-md transition-all duration-300 font-mono text-[12px]"
+      className="fixed bottom-4 right-4 z-50 max-w-md p-3.5 rounded-[3px] border transition-colors duration-200 font-mono text-[12px]"
       style={{
         backgroundColor:
           status === 'connected'
-            ? 'rgba(62, 107, 79, 0.95)'
-            : 'rgba(30, 36, 44, 0.95)',
+            ? 'var(--moss-positive, #3E6B4F)'
+            : 'var(--ink, #16181D)',
         borderColor:
           status === 'connected'
             ? 'var(--moss-positive, #3E6B4F)'

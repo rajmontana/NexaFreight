@@ -23,23 +23,24 @@ export const CHARTROOM = {
   hairline: '#D4D5D0',
 } as const;
 
-/** Corridor-matched high-contrast palette for multimodal freight assets. */
+/** Corridor-matched high-contrast palette for multimodal freight assets.
+ *  #2547C8 (--cobalt) is reserved for active selection rings/halos & focus states. */
 export const ASSET_PALETTE = {
   VESSEL: {
-    fill: '#1D4ED8', // Maritime Cobalt (matches sea lanes #2547C8)
-    ring: '#1E3A8A',
+    fill: '#1D4ED8', // Maritime Blue (distinct from #2547C8 selection halo)
+    ring: '#16181D',
   },
   TRUCK: {
-    fill: '#059669', // Highway Emerald (matches road corridors #027A48)
-    ring: '#064E3B',
+    fill: '#3E6B4F', // Highway Moss / Emerald
+    ring: '#16181D',
   },
   FLIGHT: {
-    fill: '#D97706', // Aviation Gold / Amber (matches air corridors #D97706)
-    ring: '#78350F',
+    fill: '#B54708', // Aviation Amber-Ochre (WCAG AA >= 4.5:1 on light paper)
+    ring: '#16181D',
   },
   TRAIN: {
-    fill: '#475569', // Freight Rail Slate (matches rail tracks #0F172A)
-    ring: '#0F172A',
+    fill: '#475569', // Freight Rail Slate
+    ring: '#16181D',
   },
 } as const;
 
@@ -66,7 +67,7 @@ function ringFor(state: MarkerState): { stroke: string; dash: string; width: num
  * disc with generous breathing room, preventing any ring collision or rotation clipping.
  */
 function bodyFor(asset: FreightAsset): string {
-  const fill = CHARTROOM.cobalt;
+  const fill = ASSET_PALETTE[asset].fill;
   const cut = CHARTROOM.paper;
 
   switch (asset) {
@@ -197,4 +198,143 @@ export function flatCirclePaint(opts?: {
     'circle-stroke-color': opts?.strokeColor ?? CHARTROOM.ink,
     'circle-stroke-opacity': 0.55,
   };
+}
+
+/**
+ * Draw a mode-colored freight asset badge onto a 2D canvas for MapLibre native
+ * WebGL symbol layers (eliminating per-marker DOM overhead and 60fps reflows).
+ */
+export function drawFreightAssetIcon(
+  ctx: CanvasRenderingContext2D,
+  asset: FreightAsset,
+  size = 32,
+): void {
+  const palette = ASSET_PALETTE[asset];
+  const fill = palette.fill;
+  const cut = CHARTROOM.paper;
+  const scale = size / 24;
+
+  ctx.save();
+  ctx.scale(scale, scale);
+
+  // Light-paper circular disc + crisp hairline ink ring
+  ctx.beginPath();
+  ctx.arc(12, 12, 10.6, 0, Math.PI * 2);
+  ctx.fillStyle = cut;
+  ctx.fill();
+  ctx.lineWidth = 1.1;
+  ctx.strokeStyle = palette.ring;
+  ctx.stroke();
+
+  ctx.fillStyle = fill;
+  ctx.strokeStyle = fill;
+
+  switch (asset) {
+    case 'VESSEL': {
+      // Container cargo ship silhouette pointing North (0 deg)
+      ctx.beginPath();
+      ctx.moveTo(12, 3.6);
+      ctx.bezierCurveTo(11.2, 5.0, 8.4, 7.2, 8.4, 9.0);
+      ctx.lineTo(8.4, 17.4);
+      ctx.bezierCurveTo(8.4, 18.8, 9.4, 19.6, 12, 19.6);
+      ctx.bezierCurveTo(14.6, 19.6, 15.6, 18.8, 15.6, 17.4);
+      ctx.lineTo(15.6, 9.0);
+      ctx.bezierCurveTo(15.6, 7.2, 12.8, 5.0, 12, 3.6);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = cut;
+      ctx.beginPath();
+      ctx.moveTo(12, 4.4);
+      ctx.lineTo(11.2, 6.2);
+      ctx.lineTo(12.8, 6.2);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillRect(9.5, 7.4, 2.2, 2.8);
+      ctx.fillRect(12.3, 7.4, 2.2, 2.8);
+      ctx.fillRect(9.5, 10.8, 2.2, 2.8);
+      ctx.fillRect(12.3, 10.8, 2.2, 2.8);
+      ctx.fillRect(9.5, 14.2, 2.2, 2.6);
+      ctx.fillRect(12.3, 14.2, 2.2, 2.6);
+      ctx.fillRect(9.2, 17.4, 5.6, 1.4);
+      break;
+    }
+    case 'TRUCK': {
+      // Class-8 semi-truck silhouette pointing North
+      ctx.beginPath();
+      ctx.roundRect(8.2, 3.5, 7.6, 4.7, 0.8);
+      ctx.fill();
+      ctx.fillRect(7.8, 8.8, 8.4, 10.4);
+
+      ctx.fillStyle = cut;
+      ctx.fillRect(9.3, 4.5, 5.4, 1.8);
+      ctx.strokeStyle = cut;
+      ctx.lineWidth = 0.8;
+      for (const y of [11.2, 13.8, 16.4]) {
+        ctx.beginPath();
+        ctx.moveTo(8.8, y);
+        ctx.lineTo(15.2, y);
+        ctx.stroke();
+      }
+      break;
+    }
+    case 'TRAIN': {
+      // Intermodal rail locomotive silhouette
+      ctx.beginPath();
+      ctx.roundRect(7.8, 4.2, 8.4, 11.2, 1.2);
+      ctx.fill();
+
+      ctx.fillStyle = cut;
+      ctx.fillRect(9.0, 5.2, 6.0, 2.1);
+      ctx.fillRect(8.8, 8.6, 6.4, 2.4);
+      ctx.fillRect(8.8, 12.0, 6.4, 2.2);
+
+      ctx.strokeStyle = fill;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(6.2, 17.2);
+      ctx.lineTo(17.8, 17.2);
+      ctx.moveTo(6.2, 19.2);
+      ctx.lineTo(17.8, 19.2);
+      ctx.stroke();
+      break;
+    }
+    case 'FLIGHT':
+    default: {
+      // Swept-wing cargo jet pointing North
+      ctx.beginPath();
+      ctx.moveTo(12, 3.8);
+      ctx.lineTo(10.8, 5.6);
+      ctx.lineTo(10.8, 9.6);
+      ctx.lineTo(4.6, 13.8);
+      ctx.lineTo(4.6, 15.2);
+      ctx.lineTo(10.8, 12.8);
+      ctx.lineTo(10.8, 17.4);
+      ctx.lineTo(8.6, 19.0);
+      ctx.lineTo(8.6, 20.2);
+      ctx.lineTo(12, 19.5);
+      ctx.lineTo(15.4, 20.2);
+      ctx.lineTo(15.4, 19.0);
+      ctx.lineTo(13.2, 17.4);
+      ctx.lineTo(13.2, 12.8);
+      ctx.lineTo(19.4, 15.2);
+      ctx.lineTo(19.4, 13.8);
+      ctx.lineTo(13.2, 9.6);
+      ctx.lineTo(13.2, 5.6);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = cut;
+      ctx.beginPath();
+      ctx.moveTo(12, 4.8);
+      ctx.lineTo(11.4, 6.4);
+      ctx.lineTo(12.6, 6.4);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+  }
+
+  ctx.restore();
 }

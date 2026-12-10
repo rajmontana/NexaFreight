@@ -19,11 +19,22 @@ export interface UseSSEPositionsOptions {
    * Whether the stream should be active (default: true).
    */
   enabled?: boolean
+  /**
+   * When false, updates are kept in positionsRef and delivered via onPositionsUpdate
+   * without triggering React state re-renders on every SSE coordinate tick.
+   */
+  emitReactState?: boolean
+  /**
+   * Callback invoked immediately whenever positionsRef changes (snapshot, SSE batch, or prune).
+   */
+  onPositionsUpdate?: (positions: Record<string, PositionReport>) => void
 }
 
 export interface UseSSEPositionsReturn {
   /** Current positions keyed by asset_id (new reports overwrite previous reports) */
   positions: Record<string, PositionReport>
+  /** Live mutable ref of current positions (always up to date even when emitReactState=false) */
+  positionsRef: React.MutableRefObject<Record<string, PositionReport>>
   /** Array of current positions for convenient mapping */
   positionsList: PositionReport[]
   /** Whether the EventSource connection is open and active */
@@ -209,7 +220,13 @@ export function pruneStalePositions(
 export function useSSEPositions(
   options: UseSSEPositionsOptions = {}
 ): UseSSEPositionsReturn {
-  const { apiUrl = BASE_URL, token: tokenOverride, enabled = true } = options
+  const {
+    apiUrl = BASE_URL,
+    token: tokenOverride,
+    enabled = true,
+    emitReactState = true,
+    onPositionsUpdate,
+  } = options
 
   const auth = useAuthStore()
   const activeToken =
@@ -224,7 +241,10 @@ export function useSSEPositions(
 
   const esRef = useRef<EventSource | null>(null)
   const positionsRef = useRef<Record<string, PositionReport>>(positions)
-  useEffect(() => { positionsRef.current = positions }, [positions])
+  const emitReactStateRef = useRef(emitReactState)
+  emitReactStateRef.current = emitReactState
+  const onPositionsUpdateRef = useRef(onPositionsUpdate)
+  onPositionsUpdateRef.current = onPositionsUpdate
 
   useEffect(() => {
     // Only run on the client
@@ -244,6 +264,17 @@ export function useSSEPositions(
       return
     }
 
+    const commitPositions = (next: Record<string, PositionReport>, touchTimestamp: boolean) => {
+      positionsRef.current = next
+      onPositionsUpdateRef.current?.(next)
+      if (emitReactStateRef.current) {
+        setPositions(next)
+        if (touchTimestamp) {
+          setLastUpdate(new Date())
+        }
+      }
+    }
+
     const connect = async () => {
       if (isCancelled) return
 
@@ -258,10 +289,10 @@ export function useSSEPositions(
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
             if (data && !isCancelled) {
-              setPositions((prev) => {
-                const { updatedMap, hasChanges } = parsePositionPayload(data, prev)
-                return hasChanges ? updatedMap : prev
-              })
+              const { updatedMap, hasChanges } = parsePositionPayload(data, positionsRef.current)
+              if (hasChanges) {
+                commitPositions(updatedMap, false)
+              }
             }
           })
           .catch(() => undefined)
@@ -278,14 +309,10 @@ export function useSSEPositions(
         esRef.current = es
 
         const processPayload = (raw: string) => {
-          setPositions((prev) => {
-            const { updatedMap, hasChanges } = parsePositionPayload(raw, prev)
-            if (hasChanges) {
-              setLastUpdate(new Date())
-              return updatedMap
-            }
-            return prev
-          })
+          const { updatedMap, hasChanges } = parsePositionPayload(raw, positionsRef.current)
+          if (hasChanges) {
+            commitPositions(updatedMap, true)
+          }
         }
 
         // Handlers for POSITION_UPDATE, HEARTBEAT, and generic message events
@@ -342,16 +369,14 @@ export function useSSEPositions(
 
     // Periodic memory audit & stale position pruning (every 60s)
     const memoryAuditInterval = setInterval(() => {
-      setPositions((prev) => {
-        const { prunedMap, prunedCount } = pruneStalePositions(prev, 15)
-        const activeCount = Object.keys(prunedMap).length
-        if (prunedCount > 0) {
-          console.log(`[useSSEPositions] Pruned ${prunedCount} stale positions (> 15m), ${activeCount} remaining`)
-          return prunedMap
-        }
+      const { prunedMap, prunedCount } = pruneStalePositions(positionsRef.current, 15)
+      const activeCount = Object.keys(prunedMap).length
+      if (prunedCount > 0) {
+        console.log(`[useSSEPositions] Pruned ${prunedCount} stale positions (> 15m), ${activeCount} remaining`)
+        commitPositions(prunedMap, false)
+      } else {
         console.log(`[useSSEPositions] Telemetry memory audit: ${activeCount} active assets tracked (memory bounded by asset_id keying)`)
-        return prev
-      })
+      }
     }, 60000)
 
     return () => {
@@ -371,6 +396,7 @@ export function useSSEPositions(
 
   return {
     positions,
+    positionsRef,
     positionsList,
     isConnected,
     lastUpdate,

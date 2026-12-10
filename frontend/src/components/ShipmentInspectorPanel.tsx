@@ -38,10 +38,10 @@ const fmtRupee = (n: number | null | undefined) =>
 
 /** Severity → accent color */
 const sevColor: Record<string, string> = {
-  CRITICAL: "#B4452F",
-  HIGH: "#B4452F",
-  MEDIUM: "#8B7325",
-  LOW: "#5A5D66",
+  CRITICAL: 'var(--oxide-risk)',
+  HIGH: 'var(--oxide-risk)',
+  MEDIUM: 'var(--amber-warning)',
+  LOW: 'var(--text-secondary)',
 };
 
 const COPILOT_PLACEHOLDER =
@@ -251,7 +251,7 @@ export default function ShipmentInspectorPanel({
 
           {/* ─── Alerts ─────────────────────────── */}
           <section aria-label="Alerts">
-            <p className="text-xs uppercase tracking-wide mb-1" style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-ui)' }}>
+            <p className="text-xs uppercase tracking-wide mb-1 tabular-nums" style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-ui)' }}>
               Alerts ({alerts.length})
             </p>
             {alerts.length === 0 && (
@@ -279,7 +279,7 @@ export default function ShipmentInspectorPanel({
                     {a.severity}
                   </span>
                   <span style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', fontFamily: 'var(--font-ui)' }}>{a.status}</span>
-                  <span className="ml-auto text-xs font-semibold" style={{ color: 'var(--ink)', fontFamily: 'var(--font-mono)' }}>
+                  <span className="ml-auto text-xs font-semibold tabular-nums" style={{ color: 'var(--ink)', fontFamily: 'var(--font-mono)' }}>
                     {fmtRupee(a.financial_exposure)}
                   </span>
                   <ProvenanceBadge provenance={a.provenance} size="xs" />
@@ -321,7 +321,7 @@ export default function ShipmentInspectorPanel({
                         prediction.sla_risk_level === "BREACH"
                           ? "var(--oxide-risk)"
                           : prediction.sla_risk_level === "HIGH"
-                            ? "#8B3D28"
+                            ? "var(--amber-warning)"
                             : "var(--moss-positive)",
                       fontFamily: 'var(--font-ui)',
                     }}

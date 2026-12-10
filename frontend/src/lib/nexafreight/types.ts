@@ -606,6 +606,7 @@ export interface AlertsResponse {
   total?: number
   open_count?: number
   total_exposure_usd?: number
+  open_exposure_usd?: number
 }
 
 /** src/nexafreight/schemas/ops.py :: SlaBreachOut */
