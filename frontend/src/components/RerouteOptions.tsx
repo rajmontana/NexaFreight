@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { formatInr, usdToInr } from '@/lib/format/inr';
 import ProvenanceBadge from './ProvenanceBadge';
 import {
   approveAlertOption,
@@ -21,10 +22,8 @@ export interface RerouteOptionsProps {
   showMockOutcome?: boolean;
 }
 
-const fmtRupee = (n: number) =>
-  n == null
-    ? "—"
-    : `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+const fmtRupee = (n: number | null | undefined) =>
+  n == null ? "—" : formatInr(usdToInr(n));
 
 const fmtDate = (iso?: string | null) =>
   iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : 'n/a';

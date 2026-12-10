@@ -137,6 +137,18 @@ describe('deriveAtRisk', () => {
     expect(k.value).toBe(1)
   })
 
+  it('counts a disrupted ON_TIME shipment as at risk while excluding already LATE rows', () => {
+    const k = deriveAtRisk({
+      rows: [
+        { shipment_id: 'd1', sla_status: 'ON_TIME', days_to_deadline: 3, disrupted: true, delay_days: null },
+        { shipment_id: 'd2', sla_status: 'LATE', days_to_deadline: -1, disrupted: true, delay_days: 1 },
+      ],
+      provenance: 'DERIVED',
+    })
+    expect(k.value).toBe(1)
+    expect(k.detail).toBe('1 already breached')
+  })
+
   it('reports unavailable on an empty payload', () => {
     expect(deriveAtRisk({ rows: [], provenance: 'DERIVED' }).available).toBe(false)
   })

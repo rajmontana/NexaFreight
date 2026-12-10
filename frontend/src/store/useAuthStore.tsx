@@ -28,7 +28,7 @@ import {
   useCallback,
   type ReactNode,
 } from 'react'
-import { setToken, clearToken, login } from '@/lib/nexafreight/client'
+import { setToken, clearToken } from '@/lib/nexafreight/client'
 import type { User } from '@/lib/nexafreight/types'
 
 // ─── Store shape ──────────────────────────────────────────────────────────────
@@ -103,34 +103,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             _singleton.user = parsed
             setUserState(parsed)
           } catch {}
-        }
-
-        // If no token exists and not on /login, auto-login with default operator credentials
-        if (!storedToken && window.location.pathname !== '/login') {
-          login('operator@nexafreight.local', 'operator123')
-            .then((data) => {
-              if (data?.access_token) {
-                const userObj: User = {
-                  id: 1,
-                  email: data.user.email,
-                  role: (data.user.role as import('@/lib/nexafreight/types').UserRole) || 'OPERATOR',
-                  full_name: data.user.full_name,
-                }
-                _singleton.token = data.access_token
-                setToken(data.access_token)
-                setTokenState(data.access_token)
-                _singleton.user = userObj
-                setUserState(userObj)
-                sessionStorage.setItem('nexafreight_token', data.access_token)
-                localStorage.setItem('nexafreight_user', JSON.stringify(userObj))
-                window.dispatchEvent(
-                  new CustomEvent('nexafreight:auth_success', {
-                    detail: { token: data.access_token, user: userObj },
-                  })
-                )
-              }
-            })
-            .catch(() => {})
         }
       }
     } catch {}

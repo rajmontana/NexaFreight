@@ -46,12 +46,14 @@ function Card({
   value,
   sub,
   tone,
+  maxWidth = 200,
   onClick,
 }: {
   label: string;
   value: string;
   sub?: string;
   tone?: string;
+  maxWidth?: number;
   onClick?: () => void;
 }) {
   return (
@@ -66,7 +68,7 @@ function Card({
         borderRadius: 3,
         padding: '8px 12px',
         minWidth: 156,
-        maxWidth: 200,
+        maxWidth,
         fontFamily: 'var(--font-mono)',
         boxShadow: 'none',
       }}
@@ -178,14 +180,16 @@ export default function OperatorInsightsStrip() {
   const shipList = summary?.shipments ?? [];
   let seaCount = 0;
   let airCount = 0;
+  let railCount = 0;
   let roadCount = 0;
   for (const s of shipList) {
     const m = (s.mode || '').toUpperCase();
     if (m === 'SEA' || m === 'OCEAN') seaCount++;
     else if (m === 'AIR') airCount++;
-    else if (m === 'ROAD' || m === 'RAIL') roadCount++;
+    else if (m === 'RAIL') railCount++;
+    else if (m === 'ROAD') roadCount++;
   }
-  const hasModes = seaCount + airCount + roadCount > 0;
+  const hasModes = seaCount + airCount + railCount + roadCount > 0;
 
   return (
     <div
@@ -233,9 +237,10 @@ export default function OperatorInsightsStrip() {
 
       <Card
         label="MODAL DISPATCH"
-        value={hasModes ? `${seaCount} SEA · ${airCount} AIR · ${roadCount} ROAD` : `${summary?.total_shipments ?? 0} ACTIVE`}
+        value={hasModes ? `${seaCount} SEA · ${airCount} AIR · ${railCount} RAIL · ${roadCount} ROAD` : `${summary?.total_shipments ?? 0} ACTIVE`}
         sub={`${summary?.in_transit ?? 0} IN TRANSIT · ${summary?.delivered ?? 0} DELIVERED`}
         tone={COBALT}
+        maxWidth={270}
         onClick={() => router.push('/shipments')}
       />
     </div>

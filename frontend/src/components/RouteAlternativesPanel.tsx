@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { formatInr, usdToInr } from '@/lib/format/inr';
 import ProvenanceBadge from './ProvenanceBadge';
 import { apiFetch } from '@/lib/nexafreight/client';
 import { NexaHttpError } from '@/lib/nexafreight/errors';
@@ -72,8 +73,9 @@ const PRIORITY_COLOR: Record<string, string> = {
   ECONOMY: '#3E6B4F',
 };
 
-function fmtRupee(n: number): string {
-  return `₹${Math.round(n).toLocaleString('en-IN')}`;
+function fmtRupee(n: number | null | undefined): string {
+  if (n == null) return '—';
+  return formatInr(usdToInr(n));
 }
 
 function fmtH(h: number): string {

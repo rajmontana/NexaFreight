@@ -64,13 +64,7 @@ const UptimeClock = () => {
   );
 };
 
-const ActiveEntityCount = ({ data }: { data: Record<string, unknown[]> }) => {
-  const count = !data
-    ? 0
-    : Object.values(data).reduce<number>(
-        (sum, v) => sum + (Array.isArray(v) ? v.length : 0),
-        0,
-      );
+const ActiveEntityCount = ({ count }: { count: number }) => {
   return (
     <span className="font-bold tabular-nums" style={{ color: 'var(--moss-positive)' }}>
       {count.toLocaleString()}
@@ -92,6 +86,7 @@ function OverviewCockpit() {
   // Map state
   const dataRef = useRef<Record<string, unknown[]>>({});
   const data = dataRef.current;
+  const [entityCount, setEntityCount] = useState(0);
 
   const [mapView, setMapView] = useState({ zoom: 2.5, latitude: 20 });
   const [flyToLocation, setFlyToLocation] = useState<{
@@ -247,7 +242,7 @@ function OverviewCockpit() {
 
           {/* Center: Real telemetry counters */}
           <div className="hidden xl:flex items-center gap-5 text-[10px] font-mono tracking-wider text-[var(--text-secondary)]">
-            <ActiveEntityCount data={data} />
+            <ActiveEntityCount count={entityCount} />
             <ZuluClock />
             <UptimeClock />
             <ProvenanceChip provenance="REAL" size="sm" />
@@ -323,6 +318,7 @@ function OverviewCockpit() {
               data={data}
               activeLayers={activeLayers}
               onEntityClick={handleEntityClick}
+              onEntityCountChange={setEntityCount}
               onMouseCoords={handleMouseCoords}
               onViewStateChange={(vs) => setMapView({ zoom: vs.zoom, latitude: vs.latitude })}
               flyToLocation={flyToLocation}

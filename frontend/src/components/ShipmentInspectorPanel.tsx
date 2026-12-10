@@ -15,6 +15,7 @@ import {
   type ShipmentFinancialsResponse,
   type ShipmentPredictResponse,
 } from "@/lib/nexafreight";
+import { formatInr, usdToInr } from "@/lib/format/inr";
 import DossierHeaderCards, { buildDossierCards } from '@/components/DossierHeaderCards';
 import CopilotVerdictCard from '@/components/CopilotVerdictCard';
 import ProvenanceBadge from "./ProvenanceBadge";
@@ -33,9 +34,7 @@ interface ShipmentInspectorPanelProps {
 }
 
 const fmtRupee = (n: number | null | undefined) =>
-  n == null
-    ? "—"
-    : `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+  n == null ? "—" : formatInr(usdToInr(n));
 
 /** Severity → accent color */
 const sevColor: Record<string, string> = {

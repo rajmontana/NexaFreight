@@ -2,10 +2,11 @@
 
 Creates one or more user accounts for local development use.
 Reads SEED_PASSWORD from environment, or generates a secure random password and prints it.
-Safe to run multiple times (idempotent).
+For local dev parity with the frontend login card and DEPLOYMENT.md, pass
+SEED_PASSWORD=password123. Safe to run multiple times (idempotent).
 
 Usage:
-    python scripts/seed_user.py
+    SEED_PASSWORD=password123 python scripts/seed_user.py
 """
 
 from __future__ import annotations

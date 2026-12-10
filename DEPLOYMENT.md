@@ -272,16 +272,17 @@ python scripts/20_build_demo_world.py
 # 3. Activate multimodal fleet and generate dead-reckoning position reports
 python scripts/30_activate_multimodal_fleet.py
 
-# 4. Enforce cryptographically secure bcrypt password hashes
-python scripts/rotate_passwords.py
+# 4. Enforce bcrypt password hashes (local dev parity uses SEED_PASSWORD=password123;
+#    production deployments must supply a strong random SEED_PASSWORD secret)
+SEED_PASSWORD=password123 python scripts/rotate_passwords.py
 ```
 
-#### Default Local Test Credentials:
+#### Default Local Test Credentials (`SEED_PASSWORD=password123`):
 | Role | Email / Username | Default Password | Permissions |
 | :--- | :--- | :--- | :--- |
-| **System Administrator** | `admin@nexafreight.local` | `Admin@123` | Full system control, user management, configurations |
-| **Operations Manager** | `operator@nexafreight.local` | `Operator@123` | 1-Click reroute approval, disruption reporting, dispatch |
-| **Dashboard Viewer** | `viewer@nexafreight.local` | `Viewer@123` | Read-only access to map, shipments, and analytics |
+| **System Administrator** | `admin@nexafreight.local` | `password123` | Full system control, user management, configurations |
+| **Operations Manager** | `operator@nexafreight.local` | `password123` | 1-Click reroute approval, disruption reporting, dispatch |
+| **Dashboard Viewer** | `viewer@nexafreight.local` | `password123` | Read-only access to map, shipments, and analytics |
 
 ---
 
@@ -545,7 +546,7 @@ curl https://nexafreight-backend.onrender.com/readyz
 # 2. Test Ephemeral Single-Use Stream Ticket
 TOKEN=$(curl -s -X POST https://nexafreight-backend.onrender.com/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"operator@nexafreight.local","password":"Operator@123"}' | jq -r .access_token)
+  -d '{"email":"operator@nexafreight.local","password":"<YOUR_SEED_PASSWORD>"}' | jq -r .access_token)
 
 TICKET=$(curl -s -X POST https://nexafreight-backend.onrender.com/api/map/positions/stream-ticket \
   -H "Authorization: Bearer $TOKEN" | jq -r .ticket)

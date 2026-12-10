@@ -20,6 +20,7 @@ import type {
   DemandForecastResponse,
 } from '@/lib/nexafreight/types';
 import { formatInr, formatInrCompact, usdToInr } from '@/lib/format/inr';
+import { deriveAtRisk, deriveOnTime } from '@/lib/analytics/kpi';
 import LoadingGlobe from '@/components/art/LoadingGlobe';
 import { ProvenanceChip } from '@/components/ProvenanceBadge';
 
@@ -382,10 +383,10 @@ export default function InsightsCharts() {
     : [];
 
   const slaRows = sla?.rows ?? [];
-  const total = slaRows.length;
-  const onTime = slaRows.filter((r) => r.sla_status === 'ON_TIME').length;
-  const atRisk = slaRows.filter((r) => r.sla_status !== 'ON_TIME').length;
-  const onTimePct = total ? Math.round((onTime / total) * 1000) / 10 : null;
+  const onTimeKpi = deriveOnTime(sla);
+  const atRiskKpi = deriveAtRisk(sla);
+  const atRisk = atRiskKpi.value ?? 0;
+  const onTimePct = onTimeKpi.value !== null ? Math.round(onTimeKpi.value * 10) / 10 : null;
   const trend = slaRows.slice(0, 40).map((r, i) => ({
     name: String(i + 1),
     days: r.days_to_deadline ?? 0,
@@ -474,13 +475,25 @@ export default function InsightsCharts() {
                 <CartesianGrid stroke={HAIR} strokeDasharray="3 4" vertical={false} />
                 <XAxis dataKey="name" tick={{ fontFamily: 'var(--font-mono)', fontSize: 10, fill: INK }} axisLine={{ stroke: HAIR }} tickLine={false} />
                 <YAxis
+                  yAxisId="count"
+                  width={36}
+                  allowDecimals={false}
+                  tick={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, fill: COBALT }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis
+                  yAxisId="revenue"
+                  orientation="right"
                   width={58}
                   tickFormatter={(v: number) => (v >= 1e7 ? `${(v / 1e7).toFixed(v >= 1e8 ? 0 : 1)}Cr` : v >= 1e5 ? `${Math.round(v / 1e5)}L` : String(v))}
-                  tick={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, fill: MUTED }} axisLine={false} tickLine={false}
+                  tick={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, fill: MUTED }}
+                  axisLine={false}
+                  tickLine={false}
                 />
                 <Tooltip contentStyle={tooltipStyle} labelStyle={tooltipLabelStyle} itemStyle={tooltipItemStyle} cursor={{ fill: 'rgba(37,71,200,0.06)' }} />
-                <Bar dataKey="shipments" fill={COBALT} radius={[2, 2, 0, 0]} maxBarSize={46} />
-                <Bar dataKey="revenue" fill={INK} opacity={0.82} radius={[2, 2, 0, 0]} maxBarSize={46} />
+                <Bar yAxisId="count" dataKey="shipments" name="Shipments" fill={COBALT} radius={[2, 2, 0, 0]} maxBarSize={46} />
+                <Bar yAxisId="revenue" dataKey="revenue" name="Revenue (₹)" fill={INK} opacity={0.82} radius={[2, 2, 0, 0]} maxBarSize={46} />
               </BarChart>
             </ResponsiveContainer>
           ) : (
@@ -583,7 +596,7 @@ export default function InsightsCharts() {
                       <span style={{ color: GHOST, fontWeight: 400 }}> · {String(r.mode).toUpperCase()}</span>
                     </span>
                     <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: (r.margin_usd || 0) >= 0 ? MUTED : '#B42318', fontVariantNumeric: 'tabular-nums' }}>
-                      {formatInrCompact(usdToInr(r.margin_usd || 0))} · {r.margin_pct == null ? '—' : Math.abs(r.margin_pct) < 0.05 ? '0.0%' : `${r.margin_pct.toFixed(1)}%`}
+                      {formatInrCompact(usdToInr(r.margin_usd || 0))} · {r.margin_pct == null ? '—' : `${(r.margin_pct * 100).toFixed(1)}%`}
                     </span>
                   </div>
                 ))}

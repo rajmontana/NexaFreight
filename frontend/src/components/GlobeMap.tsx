@@ -54,6 +54,7 @@ interface GlobeMapProps {
   data: any;
   activeLayers: Record<string, boolean>;
   onEntityClick?: (entity: any) => void;
+  onEntityCountChange?: (count: number) => void;
   onMouseCoords?: (coords: { lat: number; lng: number }) => void;
   onRightClick?: (coords: { lat: number; lng: number }) => void;
   onViewStateChange?: (vs: { zoom: number; latitude: number }) => void;
@@ -387,7 +388,7 @@ interface LiveMarkerRecord {
   latestPos?: PositionReport;
 }
 
-function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, projection = 'globe', mapStyle = 'dark', demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {} }: GlobeMapProps) {
+function GlobeMap({ data, activeLayers, onEntityClick, onEntityCountChange, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, projection = 'globe', mapStyle = 'dark', demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {} }: GlobeMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
@@ -416,6 +417,16 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
   const [routesLoadedVer, setRoutesLoadedVer] = useState(0);
   const liveMarkersRef = useRef<Map<string, LiveMarkerRecord>>(new Map());
   const allPortsFeaturesRef = useRef<any[]>([]);
+  const entityCountsRef = useRef({ ports: 0, warehouses: 0, routes: 0, disruptions: 0, moving: 0 });
+  const lastReportedTotalRef = useRef(-1);
+  const reportEntityCounts = useCallback(() => {
+    const c = entityCountsRef.current;
+    const total = c.ports + c.warehouses + c.routes + c.disruptions + c.moving;
+    if (total !== lastReportedTotalRef.current) {
+      lastReportedTotalRef.current = total;
+      onEntityCountChange?.(total);
+    }
+  }, [onEntityCountChange]);
 
   const filterPortsFeatures = useCallback((rawFeatures: any[], activeOnly: boolean, routesFeatures: any[]) => {
     if (!activeOnly) return rawFeatures;
@@ -1838,6 +1849,8 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
             }));
           }
           allPortsFeaturesRef.current = features;
+          entityCountsRef.current.ports = features.length;
+          reportEntityCounts();
           const isFilterActive = (activeLayers as any).active_ports_only !== false;
           const displayFeatures = filterPortsFeatures(features, isFilterActive, routesFeaturesRef.current);
           const portsFC = { type: 'FeatureCollection' as const, features: displayFeatures };
@@ -1857,6 +1870,8 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
         const src = map.getSource('warehouses') as maplibregl.GeoJSONSource | undefined;
         if (src && resp?.type === 'FeatureCollection') {
           src.setData(resp as never);
+          entityCountsRef.current.warehouses = Array.isArray(resp.features) ? resp.features.length : 0;
+          reportEntityCounts();
         }
       }).catch(err => {
         console.warn('[NexaFreight] Failed to load warehouses:', err);
@@ -1876,6 +1891,8 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
 
             if (Array.isArray(routesResp.features)) {
               routesFeaturesRef.current = routesResp.features;
+              entityCountsRef.current.routes = routesResp.features.length;
+              reportEntityCounts();
               const legMap = new Map<string, { shipmentId: string; mode: string }>();
               const vesselMap = new Map<string, string>();
               for (const f of routesResp.features) {
@@ -1976,6 +1993,8 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
           if (src) {
             src.setData(disruptionsFC as never);
           }
+          entityCountsRef.current.disruptions = incidents.length;
+          reportEntityCounts();
         } catch (err) {
           console.warn('[NexaFreight] Failed to load disruptions on map load:', err);
         }
@@ -2817,6 +2836,8 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
         }
 
         allPortsFeaturesRef.current = features;
+        entityCountsRef.current.ports = features.length;
+        reportEntityCounts();
         const isFilterActive = (activeLayers as any).active_ports_only !== false;
         const displayFeatures = filterPortsFeatures(features, isFilterActive, routesFeaturesRef.current);
         const src = map.getSource('ports') as maplibregl.GeoJSONSource | undefined;
@@ -2834,6 +2855,8 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
         const src = map.getSource('warehouses') as maplibregl.GeoJSONSource | undefined;
         if (src && resp?.type === 'FeatureCollection') {
           src.setData(resp as never);
+          entityCountsRef.current.warehouses = Array.isArray(resp.features) ? resp.features.length : 0;
+          reportEntityCounts();
         }
       }).catch(err => {
         console.warn('[NexaFreight] Failed to load warehouses:', err);
@@ -2852,6 +2875,8 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
 
           if (Array.isArray(routesResp.features)) {
             routesFeaturesRef.current = routesResp.features;
+            entityCountsRef.current.routes = routesResp.features.length;
+            reportEntityCounts();
             seaRoutesRef.current = routesResp.features.filter((f: any) => f?.properties?.mode === 'SEA');
             const legMap = new Map<string, { shipmentId: string; mode: string }>();
             const vesselMap = new Map<string, string>();
@@ -2953,6 +2978,8 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
         ];
         const src = map.getSource('disruptions') as maplibregl.GeoJSONSource | undefined;
         if (src) src.setData({ type: 'FeatureCollection', features: incidents } as never);
+        entityCountsRef.current.disruptions = incidents.length;
+        reportEntityCounts();
       }).catch(err => {
         console.warn('[NexaFreight] Failed to load disruptions in reactive loader:', err);
       });
@@ -3246,7 +3273,9 @@ function GlobeMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCli
         liveMarkersRef.current.delete(id);
       }
     }
-  }, [mapReady, positionsList, activeLayers, handleMarkerClick, routesLoadedVer]);
+    entityCountsRef.current.moving = liveMarkersRef.current.size;
+    reportEntityCounts();
+  }, [mapReady, positionsList, activeLayers, handleMarkerClick, routesLoadedVer, reportEntityCounts]);
 
   // Clean up all markers on map unmount
   useEffect(() => {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import event
@@ -17,6 +18,8 @@ from sqlalchemy.pool import NullPool, StaticPool
 
 from nexafreight.config import Settings, get_settings
 from nexafreight.models.base import Base
+
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
 def _set_sqlite_pragmas(dbapi_connection: Any, connection_record: Any, *, is_memory: bool) -> None:
@@ -74,6 +77,18 @@ def create_engine(settings: Settings | None = None, *, echo: bool | None = None)
     database_url = settings.database_url
     is_sqlite = database_url.startswith("sqlite")
     is_memory = ":memory:" in database_url
+
+    # When launched from the repo root (e.g. --app-dir backend/src), a relative
+    # SQLite path like ./data/nexafreight.db would otherwise miss backend/data/.
+    if (
+        is_sqlite
+        and not is_memory
+        and settings.database_url_override is None
+        and not settings.database_path.is_absolute()
+    ):
+        backend_candidate = (_BACKEND_DIR / settings.database_path).resolve()
+        if backend_candidate.exists():
+            database_url = f"sqlite+aiosqlite:///{backend_candidate.as_posix()}"
 
     engine_kwargs: dict[str, Any] = {
         "echo": echo if echo is not None else settings.debug,
