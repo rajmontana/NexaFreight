@@ -28,6 +28,9 @@ const fmtRupee = (n: number | null | undefined) =>
 const fmtDate = (iso?: string | null) =>
   iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : 'n/a';
 
+const formatOptionDescription = (description: string) =>
+  description.replace(/\+\-/g, '-');
+
 export default function RerouteOptions({
   alertId,
   onApproved,
@@ -242,7 +245,7 @@ export default function RerouteOptions({
                 </span>
               </header>
 
-              <p style={{ fontSize: 11, color: 'var(--text-secondary)', margin: 0, fontFamily: 'var(--font-ui)' }}>{opt.description}</p>
+              <p style={{ fontSize: 11, color: 'var(--text-secondary)', margin: 0, fontFamily: 'var(--font-ui)' }}>{formatOptionDescription(opt.description)}</p>
 
               <dl
                 style={{

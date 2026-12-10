@@ -97,7 +97,7 @@ class GeminiAdapter:
                         contents=prompt,
                         config=config,
                     ),
-                    timeout=12.0,
+                    timeout=6.0,
                 )
                 text = getattr(response, "text", None)
                 if text:
@@ -144,7 +144,7 @@ class GeminiAdapter:
                         contents=prompt,
                         config=config,
                     ),
-                    timeout=12.0,
+                    timeout=6.0,
                 )
                 parsed = getattr(response, "parsed", None)
                 if isinstance(parsed, response_schema):

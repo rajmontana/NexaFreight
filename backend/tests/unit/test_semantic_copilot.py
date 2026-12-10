@@ -477,3 +477,92 @@ async def test_audit_logs_persisted_across_all_copilot_paths(
         assert row.actor_id == seed_operator_user.id
         details = json.loads(row.details_json)
         assert details["note"] == exp_note
+
+
+@pytest.mark.asyncio
+async def test_red_sea_disruption_filter_and_unresolved_corridor_guard(
+    db_session: AsyncSession,
+    seed_operator_user,
+) -> None:
+    """Red Sea queries filter by disruption description; unresolvable corridors do NOT return global totals."""
+    shipments = await _seed_network_sandbox(db_session)
+    shp1 = shipments["SHP-SEM-CO-1"]
+    now = datetime.now(UTC)
+
+    red_sea_disruption = Disruption(
+        id="DIS-RED-SEA-1",
+        shipment_id=shp1.id,
+        disruption_type=DisruptionType.VESSEL_DELAY.value,
+        status=DisruptionStatus.ACTIVE.value,
+        description="Red Sea corridor security advisory delaying container transit (+96h).",
+        detected_at=now - timedelta(hours=6),
+    )
+    db_session.add(red_sea_disruption)
+    await db_session.flush()
+
+    red_sea_alert = Alert(
+        id="ALT-RED-SEA-1",
+        disruption_id=red_sea_disruption.id,
+        shipment_id=shp1.id,
+        severity=AlertSeverity.HIGH.value,
+        status=AlertStatus.OPEN.value,
+        financial_exposure=1175.0,
+    )
+    db_session.add(red_sea_alert)
+    await db_session.commit()
+    clear_adapter_caches()
+
+    with patch("nexafreight.services.copilot._get_configured_adapters", return_value=[]):
+        # 1. Red Sea filtered exposure returns ONLY the Red Sea alert ($1,175), NOT global ($13,675)
+        res_red_sea = await run_network_semantic_pipeline(
+            db_session,
+            question="What is the total financial exposure for shipments affected by the Red Sea disruption?",
+            user=seed_operator_user,
+        )
+        assert res_red_sea["refused"] is False
+        assert res_red_sea["rows"] == [{"total_exposure_usd": 1175.0}]
+        assert "$1,175.00" in res_red_sea["answer"]
+        assert "$12,500" not in res_red_sea["answer"]
+        assert "$13,675" not in res_red_sea["answer"]
+
+        # 2. Unresolvable corridor filter (e.g. Baltic Sea) withholds unfiltered global totals
+        res_baltic = await run_network_semantic_pipeline(
+            db_session,
+            question="What is the total financial exposure for shipments affected by the Baltic Sea disruption?",
+            user=seed_operator_user,
+        )
+        assert res_baltic["refused"] is True
+        assert res_baltic["rows"] == []
+        assert "12,500" not in res_baltic["answer"]
+        assert "13,675" not in res_baltic["answer"]
+
+    # 3. Even if an LLM emits an unfiltered spec for a Red Sea query, guard rejects it & uses filtered fallback
+    unfiltered_llm_spec = SemanticQuerySpec(
+        entity="alerts",
+        metrics=["total_exposure_usd"],
+        filters=[],
+    )
+    res_llm_omitted = await run_network_semantic_pipeline(
+        db_session,
+        question="What is the total financial exposure for shipments affected by the Red Sea disruption?",
+        adapter=_FakeStructuredAdapter(spec=unfiltered_llm_spec, raise_on_complete=True),
+        user=seed_operator_user,
+    )
+    assert res_llm_omitted["refused"] is False
+    assert res_llm_omitted["rows"] == [{"total_exposure_usd": 1175.0}]
+    assert "$1,175.00" in res_llm_omitted["answer"]
+
+
+def test_groq_strict_json_schema_collapses_integer_and_number_unions() -> None:
+    """Groq strict schema rejects ambiguous [integer, number] unions; verify collapse to number."""
+    from nexafreight.adapters.llm.groq import build_strict_json_schema
+
+    schema = build_strict_json_schema(SemanticQuerySpec)
+    value_prop = schema["$defs"]["FilterSpec"]["properties"]["value"]
+    top_types = {item.get("type") for item in value_prop["anyOf"] if "type" in item}
+    assert "number" in top_types
+    assert "integer" not in top_types
+    array_items = next(item["items"] for item in value_prop["anyOf"] if item.get("type") == "array")
+    item_types = {item.get("type") for item in array_items["anyOf"] if "type" in item}
+    assert "number" in item_types
+    assert "integer" not in item_types

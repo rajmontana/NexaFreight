@@ -123,12 +123,12 @@ class Settings(BaseSettings):
     # Google Gemini (free tier)
 
     gemini_api_key: SecretStr | None = Field(default=None)
-    gemini_model: str = Field(default="gemini-1.5-flash")
+    gemini_model: str = Field(default="gemini-2.5-flash")
     gemini_fallback_model: str = Field(default="gemini-2.5-flash-lite")
 
     # Groq AI (ultra-fast cloud inference)
     groq_api_key: SecretStr | None = Field(default=None)
-    groq_model: str = Field(default="llama-3.3-70b-versatile")
+    groq_model: str = Field(default="qwen/qwen3.8-27b")
     groq_structured_model: str = Field(default="qwen/qwen3.8-27b")
 
     # Ollama (local, no key)

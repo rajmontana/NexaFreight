@@ -21,6 +21,7 @@ ALLOWED_FUNCTIONS: frozenset[str] = frozenset(
         "ROUND",
         "CAST",
         "CASE",
+        "LOWER",
         "DATE_TRUNC",
         "STRFTIME",
     }

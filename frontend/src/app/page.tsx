@@ -135,7 +135,7 @@ function OverviewCockpit() {
       try {
         const res = await getAlerts({ status: 'OPEN' });
         if (!cancelled && res?.alerts) {
-          setActiveAlertCount(res.alerts.length);
+          setActiveAlertCount(res.open_count ?? res.total ?? res.alerts.length);
         }
       } catch {}
     };

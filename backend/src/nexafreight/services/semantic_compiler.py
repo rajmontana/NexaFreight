@@ -75,7 +75,7 @@ class FilterSpec(BaseModel):
     """Parameterized filter predicate on an approved semantic field."""
 
     field: str
-    op: Literal["=", "!=", ">", ">=", "<", "<=", "in"]
+    op: Literal["=", "!=", ">", ">=", "<", "<=", "in", "contains"]
     value: str | int | float | bool | list[str | int | float]
 
     @model_validator(mode="after")
@@ -83,6 +83,9 @@ class FilterSpec(BaseModel):
         if self.op == "in":
             if not isinstance(self.value, list) or len(self.value) == 0:
                 raise ValueError("Filter with op='in' requires a non-empty list value")
+        elif self.op == "contains":
+            if not isinstance(self.value, str) or not self.value.strip():
+                raise ValueError("Filter with op='contains' requires a non-empty string value")
         elif isinstance(self.value, list):
             raise ValueError(f"Filter with op='{self.op}' requires a scalar value")
         return self
@@ -272,6 +275,11 @@ def compile_semantic_query(
                 placeholders.append(f":{p_name}")
                 params[p_name] = item
             where_clauses.append(f"{tbl}.{col_name} IN ({', '.join(placeholders)})")
+        elif flt.op == "contains":
+            p_name = f"p{p_idx}"
+            p_idx += 1
+            where_clauses.append(f"LOWER({tbl}.{col_name}) LIKE :{p_name}")
+            params[p_name] = f"%{str(flt.value).strip().lower()}%"
         else:
             p_name = f"p{p_idx}"
             p_idx += 1

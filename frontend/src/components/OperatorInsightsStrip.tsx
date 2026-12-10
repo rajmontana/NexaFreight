@@ -115,6 +115,8 @@ export default function OperatorInsightsStrip() {
   const router = useRouter();
   const [summary, setSummary] = useState<AnalyticsSummaryResponse | null>(null);
   const [alerts, setAlerts] = useState<Alert[] | null>(null);
+  const [alertTotalCount, setAlertTotalCount] = useState<number | null>(null);
+  const [alertTotalExposure, setAlertTotalExposure] = useState<number | null>(null);
   const [score, setScore] = useState<AnalyticsFinancialResponse | null>(null);
   const [unauthenticated, setUnauthenticated] = useState(false);
 
@@ -131,6 +133,16 @@ export default function OperatorInsightsStrip() {
     ]);
     setSummary(rSummary.status === 'fulfilled' ? rSummary.value : null);
     setAlerts(rAlerts.status === 'fulfilled' ? rAlerts.value.alerts : null);
+    setAlertTotalCount(
+      rAlerts.status === 'fulfilled'
+        ? (rAlerts.value.open_count ?? rAlerts.value.total ?? rAlerts.value.alerts.length)
+        : null,
+    );
+    setAlertTotalExposure(
+      rAlerts.status === 'fulfilled' && rAlerts.value.total_exposure_usd != null
+        ? rAlerts.value.total_exposure_usd
+        : null,
+    );
     setScore(rScore.status === 'fulfilled' ? rScore.value : null);
   }, []);
 
@@ -168,8 +180,9 @@ export default function OperatorInsightsStrip() {
   const open = alerts ?? [];
   const rank: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
   const worstSev = open.reduce<string>((w, a) => ((rank[a.severity] ?? 0) > (rank[w] ?? 0) ? a.severity : w), '');
-  const exposure = open.reduce((s, a) => s + (a.financial_exposure || 0), 0);
-  const excTone = worstSev === 'CRITICAL' || worstSev === 'HIGH' ? RED : open.length ? AMBER : GREEN;
+  const openCount = alertTotalCount ?? summary?.open_alerts ?? open.length;
+  const exposure = alertTotalExposure ?? open.reduce((s, a) => s + (a.financial_exposure || 0), 0);
+  const excTone = worstSev === 'CRITICAL' || worstSev === 'HIGH' ? RED : openCount ? AMBER : GREEN;
 
   // 2. DEMURRAGE (Real realized container detention charges — links to /insights)
   const fRows = score?.rows ?? [];
@@ -217,9 +230,9 @@ export default function OperatorInsightsStrip() {
 
       <Card
         label="EXCEPTIONS · OPEN"
-        value={open.length ? `${open.length} OPEN` : 'CLEAR'}
+        value={openCount ? `${openCount} OPEN` : 'CLEAR'}
         sub={
-          open.length
+          openCount
             ? `WORST ${worstSev || '—'} · ${formatInrCompact(usdToInr(exposure))} AT STAKE`
             : 'NO OPEN ALERTS'
         }

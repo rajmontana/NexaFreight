@@ -55,7 +55,7 @@ function TacticalNavRailComponent({
       try {
         const res = await getAlerts({ status: 'OPEN' });
         if (!cancelled && res?.alerts) {
-          setInternalAlertCount(res.alerts.length);
+          setInternalAlertCount(res.open_count ?? res.total ?? res.alerts.length);
         }
       } catch {}
     };

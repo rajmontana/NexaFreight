@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { formatInr, usdToInr } from '@/lib/format/inr';
 import ProvenanceBadge from './ProvenanceBadge';
 import {
   acknowledgeAlert,
@@ -42,6 +43,8 @@ export default function AlertCenter({
   const [severityFilter, setSeverityFilter] = useState<AlertSeverity | 'ALL'>('ALL');
   const [statusFilter, setStatusFilter] = useState<AlertStatus | 'ALL'>('ALL');
   const [ackBusyId, setAckBusyId] = useState<string | null>(null);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [openTotalCount, setOpenTotalCount] = useState<number>(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -60,6 +63,8 @@ export default function AlertCenter({
       });
       if (!mountedRef.current) return;
       setAlerts(data.alerts);
+      setTotalCount(data.total ?? data.alerts.length);
+      setOpenTotalCount(data.open_count ?? data.alerts.filter((a) => a.status !== 'RESOLVED').length);
     } catch (err) {
       if (!mountedRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
@@ -102,7 +107,7 @@ export default function AlertCenter({
   })).filter((c) => c.count > 0);
 
   if (!open) {
-    const openCount = alerts.filter((a) => a.status !== 'RESOLVED').length;
+    const openCount = openTotalCount || alerts.filter((a) => a.status !== 'RESOLVED').length;
     return (
       <button
         onClick={() => setOpen(true)}
@@ -164,7 +169,10 @@ export default function AlertCenter({
             Alert Queue
           </span>
           <span style={{ fontSize: 10, color: 'var(--text-secondary)', fontFamily: 'var(--font-ui)' }}>
-            {alerts.length} total · {counts.map((c) => `${c.sev} ${c.count}`).join(' · ')}
+            {(totalCount || alerts.length) > alerts.length
+              ? `${openTotalCount} open · ${alerts.length} of ${totalCount} shown`
+              : `${totalCount || alerts.length} total`}{' '}
+            · {counts.map((c) => `${c.sev} ${c.count}`).join(' · ')}
           </span>
         </div>
         <button
@@ -329,7 +337,7 @@ export default function AlertCenter({
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                ₹{alert.financial_exposure.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                {formatInr(usdToInr(alert.financial_exposure))}
               </span>
             </div>
             {alert.disruption_type && (

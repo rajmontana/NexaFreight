@@ -184,6 +184,11 @@ export default function AlertFeed({
 }) {
   const [state, setState] = useState<'loading' | 'error' | 'done'>('loading');
   const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [alertStats, setAlertStats] = useState<{
+    total: number;
+    openCount: number;
+    totalExposure: number | null;
+  }>({ total: 0, openCount: 0, totalExposure: null });
   const [laneById, setLaneById] = useState<Map<string, ShipmentInfo>>(new Map());
   const [acking, setAcking] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -203,6 +208,11 @@ export default function AlertFeed({
         withTimeout(getShipments({ size: 100 })).catch(() => null),
       ]);
       setAlerts(alertRes.alerts ?? []);
+      setAlertStats({
+        total: alertRes.total ?? (alertRes.alerts?.length ?? 0),
+        openCount: alertRes.open_count ?? (alertRes.alerts ?? []).filter((a) => a.status === 'OPEN').length,
+        totalExposure: alertRes.total_exposure_usd ?? null,
+      });
       const m = new Map<string, ShipmentInfo>();
       for (const s of shipRes?.items ?? []) {
         m.set(s.id, { mode: s.mode, origin: s.origin, destination: s.destination });
@@ -260,8 +270,10 @@ export default function AlertFeed({
   }, [alerts, laneById]);
 
   const exposureTotal = useMemo(
-    () => alerts.filter((a) => !a.acknowledged_by).reduce((s, a) => s + (a.financial_exposure || 0), 0),
-    [alerts],
+    () =>
+      alertStats.totalExposure ??
+      alerts.filter((a) => !a.acknowledged_by).reduce((s, a) => s + (a.financial_exposure || 0), 0),
+    [alerts, alertStats.totalExposure],
   );
 
   const filtered = useMemo(() => alerts.filter((a) => {
@@ -319,7 +331,10 @@ export default function AlertFeed({
           <div>
             <div className="flex items-center" style={{ gap: 8, marginBottom: 4 }}>
               {counts.CRITICAL > 0 && <Tag color={RED} filled>CRITICAL MARGIN: {counts.CRITICAL >= 3 ? 'HIGH' : 'ELEVATED'}</Tag>}
-              <NeutralTag>{counts.ALL} ACTIVE DISRUPTIONS</NeutralTag>
+              <NeutralTag>
+                {alertStats.openCount || counts.ALL} OPEN DISRUPTIONS
+                {alertStats.total > alerts.length ? ` (SHOWING ${alerts.length} OF ${alertStats.total})` : ''}
+              </NeutralTag>
               <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.1em', color: GHOST }}>[DERIVED]</span>
             </div>
             <h1 style={{ fontFamily: 'var(--font-ui)', fontSize: 26, fontWeight: 700, letterSpacing: '-0.01em', color: INK, textTransform: 'uppercase', lineHeight: 1.1 }}>
@@ -351,12 +366,12 @@ export default function AlertFeed({
         {/* KPI cards — all real */}
         <div className="grid grid-cols-3" style={{ gap: 12, marginTop: 16 }}>
           <div style={{ border: `1px solid ${HAIR}`, background: 'var(--paper, #F6F7F4)', padding: '10px 12px' }}>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.12em', color: MUTED }}>UNRESOLVED</div>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.12em', color: MUTED }}>OPEN ALERTS</div>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: 26, fontWeight: 700, color: counts.CRITICAL > 0 ? RED : INK, lineHeight: 1.15 }}>
-              {alerts.filter((a) => !a.acknowledged_by).length}
+              {alertStats.openCount || alerts.filter((a) => !a.acknowledged_by).length}
             </div>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.08em', color: GHOST }}>
-              {counts.CRITICAL} CRITICAL SEV
+              {counts.CRITICAL} CRITICAL IN VIEW ({alerts.length} OF {alertStats.total || alerts.length} LOADED)
             </div>
           </div>
           <div style={{ border: `1px solid ${HAIR}`, background: 'var(--paper, #F6F7F4)', padding: '10px 12px' }}>
@@ -523,7 +538,7 @@ export default function AlertFeed({
         padding: '10px 18px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8,
       }}>
         <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, letterSpacing: '0.12em', color: MUTED }}>
-          STREAMING: {filtered.length} OF {counts.ALL} DISPLAYED // EVENT BUFFER NOMINAL
+          STREAMING: {filtered.length} OF {alertStats.total || counts.ALL} TOTAL ({alerts.length} LOADED · {alertStats.openCount} OPEN) // EVENT BUFFER NOMINAL
         </span>
         <button
           onClick={() => { void load(); }}

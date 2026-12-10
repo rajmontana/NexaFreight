@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { usePathname } from 'next/navigation';
 import {
   Sparkles,
@@ -45,6 +45,20 @@ const TACTICAL_PROMPTS = [
 
 export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockProps) {
   const pathname = usePathname();
+  const resolvedShipmentId = useMemo(() => {
+    if (activeShipmentId) return activeShipmentId;
+    if (pathname?.startsWith('/shipments/')) {
+      const segment = pathname.slice('/shipments/'.length).split('/')[0];
+      if (segment) {
+        try {
+          return decodeURIComponent(segment);
+        } catch {
+          return segment;
+        }
+      }
+    }
+    return undefined;
+  }, [activeShipmentId, pathname]);
   const { isAuthenticated, isHydrated } = useAuthStore();
 
   const [isOpen, setIsOpen] = useState(false);
@@ -112,7 +126,7 @@ export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockP
         query = `Provide a concise executive supply-chain summary of current operational state for ${pageContext}. Highlight active risk and recommended interventions.`;
       }
 
-      const targetShipment = activeShipmentId || undefined;
+      const targetShipment = resolvedShipmentId || undefined;
       const res = await askCopilot(targetShipment, query);
 
       const botMsg: Message = {
@@ -227,7 +241,7 @@ export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockP
         }}
       >
         <span className="truncate">
-          CONTEXT: {activeShipmentId ? `WAYBILL ${activeShipmentId}` : pathname === '/' ? 'GLOBAL CONTROL TOWER' : pathname.replace('/', '').toUpperCase() || 'FLEET DISPATCH'}
+          CONTEXT: {resolvedShipmentId ? `WAYBILL ${resolvedShipmentId}` : pathname === '/' ? 'GLOBAL CONTROL TOWER' : pathname.replace('/', '').toUpperCase() || 'FLEET DISPATCH'}
         </span>
         <span className="flex items-center gap-1.5 text-[var(--moss-positive)] font-bold flex-shrink-0">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--moss-positive)] animate-pulse" />

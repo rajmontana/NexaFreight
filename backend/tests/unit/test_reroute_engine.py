@@ -314,3 +314,56 @@ async def test_generate_options_missing_shipment_raises_404(
     )
     with pytest.raises(ResourceNotFoundError):
         await generate_options(db_session, alert, now=NOW)
+
+
+async def test_unique_option_keys_signed_delta_non_past_eta_and_active_fx(
+    db_session: AsyncSession, make_shipment, make_order, make_leg, make_location
+) -> None:
+    """Negative corridor delta, duplicate MODAL_SHIFT_AIR key, past base ETA, and active fx are handled."""
+    nyc = await make_location(locode="USNYC", name="New York", latitude=40.7128, longitude=-74.006)
+    rtm = await make_location(locode="NLRTM", name="Rotterdam", latitude=51.9225, longitude=4.479)
+    shipment = await make_shipment(origin=nyc, destination=rtm, status="DELAYED", container_count=1)
+    leg = await make_leg(
+        shipment_id=shipment.id,
+        status=LegStatus.PLANNED,
+        origin=nyc,
+        destination=rtm,
+        planned_departure=NOW - timedelta(days=10),
+        planned_arrival=NOW - timedelta(days=3),
+    )
+    leg.distance_km = 5000.0
+    disruption = Disruption(
+        shipment_id=shipment.id,
+        disruption_type="PORT_CONGESTION",
+        status="ACTIVE",
+        description="congestion",
+        detected_at=NOW,
+    )
+    db_session.add(disruption)
+    await db_session.flush()
+    alert = Alert(
+        disruption_id=disruption.id,
+        shipment_id=shipment.id,
+        severity="HIGH",
+        status="OPEN",
+        financial_exposure=1000.0,
+        sla_breach_details_json="{}",
+    )
+    db_session.add(alert)
+    await db_session.commit()
+    await _corridor(db_session, option_key="MODAL_SHIFT_AIR", time_delta_hours=-48.0)
+
+    options = await generate_options(db_session, alert, now=NOW)
+    keys = [o.option_key for o in options]
+    assert len(keys) == len(set(keys))
+    assert "MODAL_SHIFT_AIR" in keys
+    assert "MODAL_SHIFT_AIR_CORRIDOR" in keys
+    corridor_opt = next(o for o in options if o.option_key == "MODAL_SHIFT_AIR_CORRIDOR")
+    assert "-48h transit" in corridor_opt.description
+    assert "+-48h" not in corridor_opt.description
+    modal_opt = next(o for o in options if o.option_key == "MODAL_SHIFT_AIR")
+    assert any("fx 95.8" in a and "fx 88" not in a for a in modal_opt.assumptions)
+    for o in options:
+        assert o.revised_eta is not None
+        eta_utc = o.revised_eta if o.revised_eta.tzinfo else o.revised_eta.replace(tzinfo=UTC)
+        assert eta_utc > NOW

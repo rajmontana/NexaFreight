@@ -517,14 +517,16 @@ import type {
 
 // ─── Alerts ───────────────────────────────────────────────────────────────────
 
-/** GET /api/alerts?severity=&status= */
+/** GET /api/alerts?severity=&status=&limit= */
 export async function getAlerts(params?: {
   severity?: string
   status?: string
+  limit?: number
 }): Promise<AlertsResponse> {
   const qs = new URLSearchParams()
   if (params?.severity) qs.set('severity', params.severity)
   if (params?.status) qs.set('status', params.status)
+  if (params?.limit != null) qs.set('limit', String(params.limit))
   const suffix = qs.size ? `?${qs}` : ''
   return apiFetch<AlertsResponse>(`/api/alerts${suffix}`, { method: 'GET' })
 }

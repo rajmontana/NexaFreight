@@ -156,8 +156,11 @@ def _create_accept_option(
     shipment: Shipment,
     orders: list[Order],
     payload: dict,
+    *,
+    now: datetime | None = None,
 ) -> RerouteOption:
     """Option A — absorb the delay (Plan §Phase 5 step 2)."""
+    now = now or datetime.now(UTC)
     delay_hours = float(
         payload.get("estimated_delay_hours")
         or params.get_float("reroute.fallback_delay_hours", 24.0)
@@ -165,7 +168,8 @@ def _create_accept_option(
     base_eta = latest_planned_arrival(shipment)
     if base_eta is not None and base_eta.tzinfo is None:
         base_eta = base_eta.replace(tzinfo=UTC)
-    revised_eta = base_eta + timedelta(hours=delay_hours) if base_eta else None
+    effective_base = max(base_eta, now) if base_eta is not None else None
+    revised_eta = effective_base + timedelta(hours=delay_hours) if effective_base else None
 
     sla_penalty, breaches = _score_sla(orders, revised_eta)
     demurrage = estimate_demurrage(shipment, delay_hours)
@@ -200,8 +204,11 @@ async def _create_divert_option(
     orders: list[Order],
     corridor: dict | None,
     session: AsyncSession,
+    *,
+    now: datetime | None = None,
 ) -> RerouteOption:
     """Option B — divert via corridor alternative, else generic placeholder."""
+    now = now or datetime.now(UTC)
     remaining_km, mode = _remaining_leg_metrics(shipment)
     weight_t = max(1, shipment.container_count) * TONNES_PER_CONTAINER
     baseline_freight = _freight_for(mode, remaining_km, weight_t)
@@ -220,7 +227,7 @@ async def _create_divert_option(
         corridor_id = corridor.get("id")
         description = (
             f"Divert the remaining {remaining_km:,.0f} km via an alternate "
-            f"corridor (+{time_delta:.0f}h transit, {cost_factor:.2f}× freight)."
+            f"corridor ({time_delta:+.0f}h transit, {cost_factor:.2f}× freight)."
         )
         assumptions = [
             f"Corridor factors ({cost_factor:.2f}× cost, {co2_factor:.2f}× CO2) "
@@ -300,7 +307,7 @@ async def _create_divert_option(
                     "geometry": {"type": "LineString", "coordinates": coords}
                 }
                 corridor_id = None
-                description = f"Physical reroute via {alt_port.name} ({total_km:,.0f} km, +{time_delta:.0f}h)."
+                description = f"Physical reroute via {alt_port.name} ({total_km:,.0f} km, {time_delta:+.0f}h)."
                 assumptions = [
                     "Computed using searoute maritime graph with operational canal restrictions.",
                 ]
@@ -331,7 +338,12 @@ async def _create_divert_option(
                 "Derived from physical route distance and mode-specific transit parameters.",
             ]
 
-    revised_eta = base_eta + timedelta(hours=time_delta) if base_eta else None
+    if base_eta is not None:
+        effective_base = max(base_eta, now)
+        candidate_eta = effective_base + timedelta(hours=time_delta)
+        revised_eta = candidate_eta if candidate_eta > now else (now + timedelta(hours=1))
+    else:
+        revised_eta = None
     cost_delta = baseline_freight * (cost_factor - 1.0)
     co2_delta = baseline_co2 * (co2_factor - 1.0)
     carbon = calculate_co2_cost(co2_delta)
@@ -396,6 +408,9 @@ def _create_modal_option(
     sla_penalty, breaches = _score_sla(orders, revised_eta)
     total = cost_delta + carbon + sla_penalty + insurance_delta
 
+    fx_rate = params.get_float("fx.usd_inr", 95.8)
+    air_rate = params.get_float("freight.rate.air", 0.90)
+
     return RerouteOption(
         option_key="MODAL_SHIFT_AIR",
         action=DecisionAction.REROUTE,
@@ -415,7 +430,7 @@ def _create_modal_option(
         total_impact_usd=total,
         assumptions=[
             f"Air transit via block-time model + {handling_hours:.0f}h handling.",
-            "Air freight $0.9/t-km (NCAER Rs72/tkm anchor / fx 88) vs current-mode rate.",
+            f"Air freight ${air_rate:g}/t-km (NCAER Rs72/tkm anchor / fx {fx_rate:g}) vs current-mode rate.",
             "Insurance premium delta included (air 0.75% vs ocean 0.30% of 110% insured value).",
         ],
         route_template={"legs": [{"mode": "AIR", "to": "DESTINATION"}]},
@@ -576,9 +591,11 @@ async def generate_options(
             disruption_type = str(disruption.disruption_type)
     corridor = await _find_alternative_port(session, disruption_type)
 
-    accept = _create_accept_option(alert, shipment, orders, payload)
-    divert = await _create_divert_option(alert, shipment, orders, corridor, session)
+    accept = _create_accept_option(alert, shipment, orders, payload, now=now)
+    divert = await _create_divert_option(alert, shipment, orders, corridor, session, now=now)
     modal = _create_modal_option(alert, shipment, orders, now=now)
+    if divert.option_key == modal.option_key:
+        divert = replace(divert, option_key=f"{divert.option_key}_CORRIDOR")
 
     options: list[RerouteOption] = [accept, divert, modal]
 
@@ -589,6 +606,19 @@ async def generate_options(
         pass
     recovery = await _create_recovery_options(alert, shipment, orders, session, now)
     options.extend(recovery)
+
+    seen_keys: set[str] = set()
+    unique_options: list[RerouteOption] = []
+    for opt in options:
+        key = opt.option_key
+        if key in seen_keys:
+            idx = 2
+            while f"{key}_{idx}" in seen_keys:
+                idx += 1
+            opt = replace(opt, option_key=f"{key}_{idx}")
+        seen_keys.add(opt.option_key)
+        unique_options.append(opt)
+    options = unique_options
 
     best = min(options, key=lambda o: o.total_impact_usd)
     options = [replace(o, recommended=True) if o is best else o for o in options]

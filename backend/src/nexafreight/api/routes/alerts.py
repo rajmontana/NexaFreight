@@ -13,13 +13,13 @@ import json
 
 from fastapi import APIRouter, Body, Depends, Query
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nexafreight.api.routes.internal import verify_hmac_or_admin
 from nexafreight.database import get_db_session
 from nexafreight.dependencies import get_current_user
-from nexafreight.enums import UserRole
+from nexafreight.enums import AlertStatus, UserRole
 from nexafreight.exceptions import (
     ForbiddenError,
     ResourceNotFoundError,
@@ -81,18 +81,41 @@ async def list_alerts(
     _current_user: User = Depends(get_current_user),
 ) -> AlertsResponse:
     """List alerts with optional severity/status filters."""
-    stmt = select(Alert).order_by(Alert.created_at.desc()).limit(limit)
+    filters = []
     if severity:
-        stmt = stmt.where(Alert.severity == severity)
+        filters.append(Alert.severity == severity)
     if status:
-        stmt = stmt.where(Alert.status == status)
+        filters.append(Alert.status == status)
+
+    stmt = select(Alert).where(*filters).order_by(Alert.created_at.desc()).limit(limit)
     result = await session.execute(stmt)
     alerts = list(result.scalars().all())
+
+    total, total_exposure_usd = (
+        await session.execute(
+            select(
+                func.count(Alert.id),
+                func.coalesce(func.sum(Alert.financial_exposure), 0.0),
+            ).where(*filters)
+        )
+    ).one()
+
+    open_filters = [Alert.status == AlertStatus.OPEN]
+    if severity:
+        open_filters.append(Alert.severity == severity)
+    open_count = (
+        await session.execute(select(func.count(Alert.id)).where(*open_filters))
+    ).scalar() or 0
 
     # touch disruption relationship within the greenlet
     for alert in alerts:
         await session.refresh(alert, ["disruption"])
-    return AlertsResponse(alerts=[_alert_out(a) for a in alerts])
+    return AlertsResponse(
+        alerts=[_alert_out(a) for a in alerts],
+        total=int(total or 0),
+        open_count=int(open_count),
+        total_exposure_usd=round(float(total_exposure_usd or 0.0), 2),
+    )
 
 
 @router.post("/self-heal")

@@ -24,8 +24,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
 STRICT_SCHEMA_MODELS = ("qwen/qwen3.8-27b", "openai/gpt-oss-120b")
-FALLBACK_STRUCTURED_MODEL = "llama-3.3-70b-versatile"
-CANDIDATE_MODELS = ["qwen/qwen3.8-27b", "llama-3.3-70b-versatile", "openai/gpt-oss-120b"]
+FALLBACK_STRUCTURED_MODEL = "qwen/qwen3.8-27b"
+CANDIDATE_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 TModel = TypeVar("TModel", bound=BaseModel)
@@ -42,12 +42,26 @@ def build_strict_json_schema(model_cls: type[BaseModel]) -> dict[str, Any]:
     """Convert a Pydantic JSON schema into an OpenAI/Groq strict-mode schema."""
     schema = model_cls.model_json_schema()
 
+    def _dedupe_numeric_union(items: list[Any]) -> list[Any]:
+        # Groq/OpenAI strict mode rejects unions containing both integer and number.
+        has_number = any(isinstance(item, dict) and item.get("type") == "number" for item in items)
+        if not has_number:
+            return items
+        return [
+            item
+            for item in items
+            if not (isinstance(item, dict) and item.get("type") == "integer")
+        ]
+
     def _enforce_strict(node: Any) -> Any:
         if isinstance(node, list):
             return [_enforce_strict(item) for item in node]
         if not isinstance(node, dict):
             return node
         out = {k: _enforce_strict(v) for k, v in node.items() if k != "default"}
+        for union_key in ("anyOf", "oneOf"):
+            if isinstance(out.get(union_key), list):
+                out[union_key] = _dedupe_numeric_union(out[union_key])
         if out.get("type") == "object" or "properties" in out:
             props = out.get("properties", {})
             out["type"] = "object"
@@ -207,50 +221,57 @@ class GroqAdapter:
                             "Groq strict request failed on %s: %s", model_name, exc
                         )
 
-                # 2. Fallback to llama-3.3-70b-versatile with 1 bounded Pydantic validation retry
+                # 2. Fallback to JSON-object mode on available chat models with 1 bounded validation retry
                 schema_hint = json.dumps(strict_schema, separators=(",", ":"))
-                messages: list[dict[str, str]] = [
-                    {
-                        "role": "system",
-                        "content": (
-                            f"{sys_msg}\nYou MUST output valid JSON matching "
-                            f"this schema:\n{schema_hint}"
-                        ),
-                    },
-                    {"role": "user", "content": prompt},
-                ]
-                for attempt in range(2):
-                    payload = {
-                        "model": FALLBACK_STRUCTURED_MODEL,
-                        "messages": messages,
-                        "temperature": 0.0,
-                        "max_tokens": 512,
-                        "response_format": {"type": "json_object"},
-                    }
-                    raw = await self._post_chat(client, payload)
-                    if not raw:
-                        break
-                    cleaned = _strip_json_fences(raw)
-                    try:
-                        return response_schema.model_validate_json(cleaned)
-                    except (ValidationError, json.JSONDecodeError, ValueError) as val_err:
-                        logger.warning(
-                            "Groq fallback structured validation attempt %d failed: %s",
-                            attempt + 1,
-                            val_err,
-                        )
-                        if attempt == 0:
-                            messages.append({"role": "assistant", "content": cleaned})
-                            messages.append(
-                                {
-                                    "role": "user",
-                                    "content": (
-                                        "Your previous JSON failed Pydantic validation: "
-                                        f"{val_err}. "
-                                        "Fix only the invalid fields and return valid JSON."
-                                    ),
-                                }
+                fallback_models: list[str] = []
+                for m in (self._model, FALLBACK_STRUCTURED_MODEL, *CANDIDATE_MODELS):
+                    if m and m not in fallback_models:
+                        fallback_models.append(m)
+
+                for fallback_model in fallback_models:
+                    messages: list[dict[str, str]] = [
+                        {
+                            "role": "system",
+                            "content": (
+                                f"{sys_msg}\nYou MUST output valid JSON matching "
+                                f"this schema:\n{schema_hint}"
+                            ),
+                        },
+                        {"role": "user", "content": prompt},
+                    ]
+                    for attempt in range(2):
+                        payload = {
+                            "model": fallback_model,
+                            "messages": messages,
+                            "temperature": 0.0,
+                            "max_tokens": 512,
+                            "response_format": {"type": "json_object"},
+                        }
+                        raw = await self._post_chat(client, payload)
+                        if not raw:
+                            break
+                        cleaned = _strip_json_fences(raw)
+                        try:
+                            return response_schema.model_validate_json(cleaned)
+                        except (ValidationError, json.JSONDecodeError, ValueError) as val_err:
+                            logger.warning(
+                                "Groq fallback structured validation attempt %d on %s failed: %s",
+                                attempt + 1,
+                                fallback_model,
+                                val_err,
                             )
+                            if attempt == 0:
+                                messages.append({"role": "assistant", "content": cleaned})
+                                messages.append(
+                                    {
+                                        "role": "user",
+                                        "content": (
+                                            "Your previous JSON failed Pydantic validation: "
+                                            f"{val_err}. "
+                                            "Fix only the invalid fields and return valid JSON."
+                                        ),
+                                    }
+                                )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Groq extract_structured failed unexpectedly: %s", exc)
 

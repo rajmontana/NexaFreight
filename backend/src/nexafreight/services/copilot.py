@@ -160,7 +160,7 @@ def _get_configured_adapters() -> list[Any]:
     if groq_key:
         groq = _get_cached_groq(
             groq_key,
-            getattr(settings, "groq_model", "llama-3.3-70b-versatile"),
+            getattr(settings, "groq_model", "qwen/qwen3.8-27b"),
             getattr(settings, "groq_structured_model", "qwen/qwen3.8-27b"),
         )
         if groq.available:
@@ -476,7 +476,11 @@ def _build_extraction_prompt(question: str, registry: SemanticRegistry) -> tuple
         "historical/archived/all-time/by-provenance data.\n"
         "4. Use dot notation 'entity.column' when referencing a dimension or filter "
         "on a joined entity.\n"
-        "5. For 'top'/'highest' questions use order_dir='desc'; for 'lowest' use order_dir='asc'."
+        "5. For 'top'/'highest' questions use order_dir='desc'; for 'lowest' use order_dir='asc'.\n"
+        "6. Supported filter operators: '=', '!=', '>', '>=', '<', '<=', 'in', 'contains'. "
+        "When the question asks about a corridor/disruption/region (e.g. Red Sea, Suez, "
+        "Bab-el-Mandeb), you MUST filter on disruptions.description with op='contains' "
+        "(or locations.name/country_code) — never omit the filter to return global totals."
     )
     prompt = (
         f"Approved metrics:\n{metrics_doc}\n\n"
@@ -497,6 +501,52 @@ def _is_overview_question(question: str) -> bool:
     )
 
 
+_CORRIDOR_DISRUPTION_KEYWORDS: tuple[tuple[str, str], ...] = (
+    (r"\bbab[- ]el[- ]mandeb\b", "bab-el-mandeb"),
+    (r"\bred\s+sea\b", "red sea"),
+    (r"\bsuez\b", "suez"),
+    (r"\bcape\s+of\s+good\s+hope\b", "cape of good hope"),
+    (r"\bbay\s+of\s+bengal\b", "bay of bengal"),
+    (r"\bmaasvlakte\b", "maasvlakte"),
+    (r"\btughlakabad\b", "tughlakabad"),
+    (r"\bigi\s+airport\b", "igi airport"),
+    (r"\bjawaharlal\s+nehru\b", "jawaharlal nehru"),
+)
+
+_SUBSET_FILTER_HINT_PATTERN = re.compile(
+    r"\b("
+    r"red\s+sea|suez|bab[- ]el[- ]mandeb|hormuz|malacca|panama|baltic|"
+    r"black\s+sea|south\s+china\s+sea|gulf\s+of\s+aden|taiwan\s+strait|"
+    r"english\s+channel|gibraltar|bosphorus|"
+    r"(?:affected|impacted|disrupted)\s+by|"
+    r"(?:in|on|via|through)\s+(?:the\s+)?[a-z0-9\s-]{2,32}\s+(?:corridor|strait|canal|chokepoint)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _detect_unresolved_subset_filter(
+    question: str,
+    spec: SemanticQuerySpec | None,
+) -> str | None:
+    """Return reason if question requests a corridor/disruption subset omitted by `spec`."""
+    q = (question or "").strip()
+    if not q or not _SUBSET_FILTER_HINT_PATTERN.search(q):
+        return None
+    if spec is None:
+        return "unresolved_corridor_or_disruption_filter"
+    has_location_or_disruption_filter = any(
+        flt.field.startswith("disruptions.")
+        or flt.field.startswith("locations.")
+        or (spec.entity == "disruptions" and flt.field in {"description", "disruption_type", "status"})
+        or (spec.entity == "locations" and flt.field in {"name", "locode", "country_code"})
+        for flt in spec.filters
+    )
+    if has_location_or_disruption_filter:
+        return None
+    return "unresolved_corridor_or_disruption_filter"
+
+
 def parse_network_intent(question: str) -> SemanticQuerySpec | None:
     """Deterministic fallback intent parser for core KPI and analytical queries."""
     q = (question or "").lower().strip()
@@ -510,8 +560,20 @@ def parse_network_intent(question: str) -> SemanticQuerySpec | None:
         )
     )
 
-    wants_shipments = bool(
+    wants_exposure = bool(
         re.search(
+            r"\b(exposure|financial exposure|financial risk|alert exposure|demurrage)\b",
+            q,
+        )
+    )
+    exposure_only_context = bool(
+        wants_exposure
+        and re.search(r"\bfor\s+shipments\s+(?:affected|impacted|disrupted)\s+by\b", q)
+        and not re.search(r"\b(how many|active shipments?|shipments?\s+and|count)\b", q)
+    )
+    wants_shipments = bool(
+        not exposure_only_context
+        and re.search(
             r"\b(shipments?|how many.*shipments?|total shipments?|active shipments?|"
             r"delayed shipments?|in[- ]transit shipments?|delivered shipments?|"
             r"network status|status check|fleet)\b",
@@ -523,12 +585,6 @@ def parse_network_intent(question: str) -> SemanticQuerySpec | None:
         re.search(r"\b(sla breach|breach rate|sla failure|missed sla|breached)\b", q)
     )
     wants_co2 = bool(re.search(r"\b(co2|carbon|emissions?)\b", q))
-    wants_exposure = bool(
-        re.search(
-            r"\b(exposure|financial exposure|financial risk|alert exposure|demurrage)\b",
-            q,
-        )
-    )
     wants_congestion = bool(
         re.search(r"\b(congestion|congestion index|port congestion)\b", q)
     )
@@ -709,6 +765,23 @@ def parse_network_intent(question: str) -> SemanticQuerySpec | None:
                 )
             )
 
+    corridor_term: str | None = None
+    for pattern, term in _CORRIDOR_DISRUPTION_KEYWORDS:
+        if re.search(pattern, q):
+            corridor_term = term
+            break
+
+    if corridor_term is not None:
+        if entity not in {"alerts", "shipments", "disruptions", "decisions"}:
+            return None
+        filters.append(
+            FilterSpec(
+                field="description" if entity == "disruptions" else "disruptions.description",
+                op="contains",
+                value=corridor_term,
+            )
+        )
+
     order_dir: Literal["asc", "desc"] = (
         "asc" if re.search(r"\b(lowest|least|smallest|min)\b", q) else "desc"
     )
@@ -719,7 +792,7 @@ def parse_network_intent(question: str) -> SemanticQuerySpec | None:
     elif re.search(r"\bwhich\b.*\b(highest|lowest|most|least)\b", q):
         limit = 5
 
-    return SemanticQuerySpec(
+    spec = SemanticQuerySpec(
         entity=entity,
         metrics=metrics,
         dimensions=dimensions,
@@ -729,6 +802,9 @@ def parse_network_intent(question: str) -> SemanticQuerySpec | None:
         order_dir=order_dir,
         limit=limit,
     )
+    if _detect_unresolved_subset_filter(question, spec) is not None:
+        return None
+    return spec
 
 
 async def _compute_active_network_overview(session: AsyncSession) -> dict[str, Any]:
@@ -900,6 +976,13 @@ async def run_network_semantic_pipeline(
                     system_instruction=sys_inst,
                 )
                 if candidate is not None:
+                    unresolved_reason = _detect_unresolved_subset_filter(question, candidate)
+                    if unresolved_reason is not None:
+                        logger.warning(
+                            "LLM extracted SemanticQuerySpec omitted requested corridor/disruption filter (%s); rejecting unfiltered spec",
+                            unresolved_reason,
+                        )
+                        continue
                     # Validate compilation + AST before accepting LLM-extracted spec
                     sql_test, _ = compile_semantic_query(
                         candidate, dialect=dialect, registry=registry
@@ -918,6 +1001,34 @@ async def run_network_semantic_pipeline(
 
     # 3. If still None -> out-of-scope / ambiguous refusal or legacy overview fallback
     if spec is None:
+        unresolved_reason = _detect_unresolved_subset_filter(question, None)
+        if unresolved_reason is not None:
+            clarify_filter = (
+                "The requested corridor, region, or disruption filter could not be resolved "
+                "against the governed semantic layer, so unfiltered global totals were withheld. "
+                "Supported filters include shipment status, transport mode, alert severity/status, "
+                "provenance, and indexed disruption corridors (e.g. Red Sea, Suez, Bab-el-Mandeb)."
+            )
+            _record_llm_audit(
+                session,
+                question=question,
+                answer=clarify_filter,
+                entity_type="network",
+                entity_id=None,
+                user=user,
+                note=f"refusal:{unresolved_reason}",
+                source="rules",
+            )
+            await session.commit()
+            return {
+                "answer": clarify_filter,
+                "source": "rules",
+                "provenance": "DERIVED",
+                "refused": True,
+                "spec": None,
+                "rows": [],
+            }
+
         if _is_overview_question(question):
             overview = await _compute_active_network_overview(session)
             answer = (
