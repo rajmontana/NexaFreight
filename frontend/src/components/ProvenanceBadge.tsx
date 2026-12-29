@@ -24,12 +24,6 @@ export interface ProvenanceConfig {
   title: string;
 }
 
-/**
- * Derives badge colors and label from the provenance value:
- * - REAL / CALIBRATED → green "LIVE" (authentic real-time feed)
- * - REPLAYED / DERIVED → grey "REPLAY" (historical recorded telemetry)
- * - SIMULATED / MOCK → amber "SIM" (synthetic motion/interpolator)
- */
 export function getProvenanceConfig(provenance?: ProvenanceType): ProvenanceConfig {
   const norm = String(provenance || '').trim().toUpperCase();
 
@@ -68,11 +62,10 @@ export function getProvenanceConfig(provenance?: ProvenanceType): ProvenanceConf
       border: '1px solid var(--border-hairline)',
       dotColor: 'var(--text-secondary)',
       cssClass: 'provenance-replay',
-      title: 'Historical Replayed AIS Data (Not Live)',
+      title: 'Derived / Historical Replayed Telemetry',
     };
   }
 
-  // SIMULATED, MOCK, or default fallback
   return {
     label: 'SIMULATED',
     provenance: norm || 'SIMULATED',
@@ -85,9 +78,6 @@ export function getProvenanceConfig(provenance?: ProvenanceType): ProvenanceConf
   };
 }
 
-/**
- * Returns raw HTML markup for MapLibre HTML markers, popups, and HUD chrome.
- */
 export function getProvenanceBadgeHtml(
   provenance?: ProvenanceType,
   size: 'xs' | 'sm' | 'md' = 'xs'
@@ -129,20 +119,20 @@ export default function ProvenanceBadge({
   const cfg = getProvenanceConfig(provenance);
 
   const sizeClasses = {
-    xs: 'text-[10px] px-1 py-0.5 gap-1 tracking-wider',
-    sm: 'text-[11px] px-1.5 py-0.5 gap-1 tracking-wider',
-    md: 'text-[12px] px-2 py-1 gap-1.5 tracking-widest',
+    xs: 'text-[10px] px-2 py-0.5 gap-1 tracking-[0.03em]',
+    sm: 'text-[10.5px] px-2.5 py-0.5 gap-1.5 tracking-[0.03em]',
+    md: 'text-[11.5px] px-2.5 py-1 gap-1.5 tracking-[0.04em]',
   }[size];
 
   const dotSizes = {
-    xs: 'w-1 h-1',
+    xs: 'w-1.5 h-1.5',
     sm: 'w-1.5 h-1.5',
     md: 'w-1.5 h-1.5',
   }[size];
 
   return (
     <span
-      className={`inline-flex items-center font-mono font-bold leading-none rounded select-none border transition-colors ${sizeClasses} ${className}`}
+      className={`inline-flex items-center font-ui font-medium leading-none rounded-[999px] select-none border transition-colors ${sizeClasses} ${className}`}
       style={{
         backgroundColor: cfg.bg,
         color: cfg.text,
@@ -155,7 +145,7 @@ export default function ProvenanceBadge({
           className={`rounded-full ${dotSizes} shrink-0`}
           style={{
             backgroundColor: cfg.dotColor,
-            }}
+          }}
         />
       )}
       <span>{cfg.label}</span>
@@ -163,25 +153,13 @@ export default function ProvenanceBadge({
   );
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   CHARTROOM PROVENANCE CHIP
-   Light theme: outlined chips with semantic dot colors
-   ═══════════════════════════════════════════════════════════════ */
-
 export interface ProvenanceChipConfig {
   label: string;
   dotColor: string;
   textColor: string;
-  borderStyle: string; // 'solid' or 'dashed'
+  borderStyle: string;
 }
 
-/**
- * Get Chartroom light-theme chip config for provenance values.
- * - REAL → moss dot, solid border
- * - CALIBRATED → cobalt dot, solid border
- * - DERIVED → gray dot, solid border
- * - SIMULATED → oxide dot, dashed border
- */
 export function getProvenanceChipConfig(provenance?: ProvenanceType): ProvenanceChipConfig {
   const norm = String(provenance || '').trim().toUpperCase();
 
@@ -212,7 +190,6 @@ export function getProvenanceChipConfig(provenance?: ProvenanceType): Provenance
     };
   }
 
-  // SIMULATED
   return {
     label: norm || 'SIMULATED',
     dotColor: 'var(--oxide-risk)',
@@ -226,10 +203,6 @@ export interface ProvenanceChipProps {
   size?: 'xs' | 'sm' | 'md';
 }
 
-/**
- * Chartroom ProvenanceChip: outlined monospace chip with semantic dot.
- * Border is ALWAYS hairline (var(--border-hairline)); only the dot carries color.
- */
 export function ProvenanceChip({ provenance, size = 'sm' }: ProvenanceChipProps) {
   const config = getProvenanceChipConfig(provenance);
   const sizeMap = { xs: '10px', sm: '11px', md: '12px' };
@@ -239,23 +212,25 @@ export function ProvenanceChip({ provenance, size = 'sm' }: ProvenanceChipProps)
       style={{
         display: 'inline-flex',
         alignItems: 'center',
-        gap: '4px',
-        padding: '4px 8px',
-        fontFamily: 'var(--font-mono)',
+        gap: '5px',
+        padding: '2px 7px',
+        fontFamily: 'var(--font-ui)',
         fontSize: sizeMap[size],
         fontWeight: 500,
         color: config.textColor,
+        backgroundColor: 'var(--surface-glass)',
         border: `1px ${config.borderStyle} var(--border-hairline)`,
-        borderRadius: '3px',
+        borderRadius: '999px',
         textTransform: 'uppercase',
-        letterSpacing: '0.08em',
+        letterSpacing: '0.04em',
+        lineHeight: 1.2,
       }}
     >
       <span
         style={{
           display: 'inline-block',
-          width: '4px',
-          height: '4px',
+          width: '5px',
+          height: '5px',
           borderRadius: '50%',
           background: config.dotColor,
         }}

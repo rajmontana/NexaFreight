@@ -3,9 +3,6 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { CheckCircle, RefreshCw, X } from 'lucide-react';
 
-/**
- * Resolves the health check endpoint, safely preventing localhost mixed-content in cloud.
- */
 export function resolveHealthUrl(
   hostname: string = typeof window !== 'undefined' ? (window.location?.hostname || '') : '',
   protocol: string = typeof window !== 'undefined' ? (window.location?.protocol || 'http:') : 'http:',
@@ -13,15 +10,17 @@ export function resolveHealthUrl(
 ): string {
   const isCloud = hostname !== 'localhost' && hostname !== '127.0.0.1' && hostname !== '';
 
-  const rawOrigin = envOrigin !== undefined
-    ? envOrigin
-    : (process.env.NEXT_PUBLIC_BACKEND_ORIGIN || process.env.NEXT_PUBLIC_NEXA_API_URL || '');
+  const rawOrigin =
+    envOrigin !== undefined
+      ? envOrigin
+      : (process.env.NEXT_PUBLIC_BACKEND_ORIGIN || process.env.NEXT_PUBLIC_NEXA_API_URL || '');
   const backendOrigin = rawOrigin.replace(/^["']|["']$/g, '').trim().replace(/\/$/, '');
-  const isInvalid = !backendOrigin || backendOrigin.includes('your-backend') || backendOrigin.includes('example.com');
-  const isLocalhostOrigin = backendOrigin.includes('localhost') || backendOrigin.includes('127.0.0.1');
+  const isInvalid =
+    !backendOrigin || backendOrigin.includes('your-backend') || backendOrigin.includes('example.com');
+  const isLocalhostOrigin =
+    backendOrigin.includes('localhost') || backendOrigin.includes('127.0.0.1');
 
   if (isCloud) {
-    // In cloud deployments (e.g. Vercel), avoid mixed-content or unreachable localhost
     if (isLocalhostOrigin || isInvalid) {
       return hostname.includes('vercel.app')
         ? 'https://nexafreight-backend.onrender.com/healthz'
@@ -44,9 +43,9 @@ export default function BackendColdStartBanner() {
   const [elapsed, setElapsed] = useState(0);
 
   const isDismissedRef = useRef(false);
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
-  const pollIntervalRef = useRef<NodeJS.Timeout | null>(null);
-  const coldStartTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const coldStartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const handleDismiss = useCallback(() => {
     isDismissedRef.current = true;
@@ -69,14 +68,12 @@ export default function BackendColdStartBanner() {
     let cancelled = false;
     const startTime = Date.now();
 
-    // Threshold timer: if health check doesn't succeed within 3.5s, show "waking up"
     coldStartTimerRef.current = setTimeout(() => {
-      if (!cancelled && !isDismissedRef.current && status !== 'connected') {
-        setStatus('waking');
+      if (!cancelled && !isDismissedRef.current) {
+        setStatus((prev) => (prev === 'connected' ? prev : 'waking'));
       }
     }, 3500);
 
-    // Elapsed counter
     timerRef.current = setInterval(() => {
       if (isDismissedRef.current) return;
       setElapsed(Math.round((Date.now() - startTime) / 1000));
@@ -108,7 +105,6 @@ export default function BackendColdStartBanner() {
             timerRef.current = null;
           }
 
-          // If we showed the waking banner, give positive confirmation before fading out
           setStatus((prev) => {
             if (prev === 'waking') {
               setTimeout(() => {
@@ -116,26 +112,21 @@ export default function BackendColdStartBanner() {
               }, 2500);
               return 'connected';
             }
-            return 'idle'; // Was fast, never showed
+            return 'idle';
           });
         } else if (res.status === 502 || res.status === 503 || res.status === 504) {
-          // Render gateway waiting on container
           if (!cancelled && !isDismissedRef.current) {
             setStatus('waking');
           }
         }
       } catch {
-        // Network timeout / waiting on cold start
         if (!cancelled && !isDismissedRef.current && Date.now() - startTime >= 3500) {
           setStatus('waking');
         }
       }
     };
 
-    // Initial check
     checkBackend();
-
-    // Poll every 4 seconds while active
     pollIntervalRef.current = setInterval(checkBackend, 4000);
 
     return () => {
@@ -153,45 +144,49 @@ export default function BackendColdStartBanner() {
   return (
     <aside
       aria-label="Backend Service Status"
-      className="fixed bottom-4 right-4 z-50 max-w-md p-3.5 rounded-[3px] border transition-colors duration-200 font-mono text-[12px]"
+      className="fixed bottom-[116px] sm:bottom-16 right-4 z-[1072] max-w-md p-3.5 rounded-[4px] border transition-colors duration-200 font-mono text-[12px]"
       style={{
         backgroundColor:
-          status === 'connected'
-            ? 'var(--moss-positive, #3E6B4F)'
-            : 'var(--ink, #16181D)',
+          status === 'connected' ? 'var(--status-jade)' : 'var(--surface-solid)',
         borderColor:
-          status === 'connected'
-            ? 'var(--moss-positive, #3E6B4F)'
-            : 'var(--cobalt, #2547C8)',
-        color: '#FFFFFF',
+          status === 'connected' ? 'var(--status-jade)' : 'var(--accent-primary)',
+        color: status === 'connected' ? '#FFFFFF' : 'var(--ink-loud)',
+        boxShadow: 'var(--shadow-editorial)',
       }}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-2.5">
           {status === 'connected' ? (
-            <CheckCircle className="w-4 h-4 text-emerald-300 shrink-0" />
+            <CheckCircle className="w-4 h-4 text-white shrink-0" />
           ) : (
-            <RefreshCw className="w-4 h-4 text-blue-300 animate-spin shrink-0" />
+            <RefreshCw className="w-4 h-4 animate-spin shrink-0" style={{ color: 'var(--accent-primary)' }} />
           )}
           <div>
             <div className="font-bold tracking-wide text-[11px] uppercase flex items-center gap-1.5">
               <span>{status === 'connected' ? 'CONTROL TOWER CONNECTED' : 'BACKEND WAKING UP'}</span>
               {status === 'waking' && (
-                <span className="text-blue-300 text-[10px]">({elapsed}s)</span>
+                <span className="text-[10px]" style={{ color: 'var(--accent-primary)' }}>
+                  ({elapsed}s)
+                </span>
               )}
             </div>
-            <p className="text-[11px] text-gray-200 mt-0.5 leading-snug font-sans">
+            <p
+              className="text-[11px] mt-0.5 leading-snug font-ui"
+              style={{ color: status === 'connected' ? 'rgba(255,255,255,0.9)' : 'var(--ink-muted)' }}
+            >
               {status === 'connected'
                 ? 'Backend operational. Real-time telemetry, routes & ML services active.'
-                : 'Backend instance is warming up from standby (~50s on free tier). Restoring live connection...'}
+                : 'Backend instance is warming up from standby. Restoring live connection...'}
             </p>
           </div>
         </div>
         <button
           type="button"
           onClick={handleDismiss}
-          className="text-gray-400 hover:text-white p-0.5 rounded transition-colors"
+          className="p-0.5 rounded transition-colors cursor-pointer"
+          style={{ color: status === 'connected' ? 'rgba(255,255,255,0.85)' : 'var(--ink-muted)' }}
           title="Dismiss status banner"
+          aria-label="Dismiss status banner"
         >
           <X className="w-3.5 h-3.5" />
         </button>

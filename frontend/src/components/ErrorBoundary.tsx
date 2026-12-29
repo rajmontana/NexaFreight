@@ -13,11 +13,6 @@ interface State {
   showStack: boolean;
 }
 
-/**
- * Wave 4: Error boundary reskinned as calm diagnostic dispatch card.
- * Oxide-risk indicators, hairline borders, collapsible stack trace,
- * no glow or dark theme effects.
- */
 export default class ErrorBoundary extends React.Component<Props, State> {
   constructor(props: Props) {
     super(props);
@@ -45,7 +40,7 @@ export default class ErrorBoundary extends React.Component<Props, State> {
           {this.state.error?.stack && (
             <>
               <button
-                onClick={() => this.setState(s => ({ showStack: !s.showStack }))}
+                onClick={() => this.setState((s) => ({ showStack: !s.showStack }))}
                 className="error-dispatch__retry"
                 style={{ marginTop: 'var(--spacing-md)' }}
               >

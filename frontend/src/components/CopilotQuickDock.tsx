@@ -1,27 +1,24 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { usePathname } from 'next/navigation';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   Sparkles,
   X,
-  Send,
-  Bot,
-  ChevronDown,
-  Loader2,
-  Maximize2,
-  Minimize2,
-  PanelRight,
-  PanelRightClose,
-  MessageSquare,
+  ArrowUp,
+  Copy,
+  Check,
+  Trash2,
   FileText,
-  HelpCircle,
-  Layers,
+  Lightbulb,
 } from 'lucide-react';
 import { askCopilot } from '@/lib/nexafreight';
 import { useAuthStore } from '@/store/useAuthStore';
 import { ProvenanceChip } from './ProvenanceBadge';
 import CopilotMarkdown from './CopilotMarkdown';
+import { DRAWER_EASE, SlidingTabPill, SPRING_SNAPPY } from '@/components/ui/animate';
+import { useReducedMotionPref } from '@/hooks/useReducedMotionPref';
 
 interface Message {
   id: string;
@@ -29,23 +26,65 @@ interface Message {
   text: string;
   timestamp: string;
   provenance?: 'REAL' | 'CALIBRATED' | 'DERIVED' | 'SIMULATED';
-  confidence?: number;
 }
 
 interface CopilotQuickDockProps {
   activeShipmentId?: string | null;
 }
 
-type DockMode = 'sidebar' | 'fullscreen' | 'floating';
+type DockMode = 'sidebar' | 'floating' | 'fullscreen';
 
-const TACTICAL_PROMPTS = [
-  'What is our total Red Sea disruption exposure?',
-  'Explain demurrage penalties for active delayed shipments',
-  'Which routes are exceeding SLA thresholds?',
-];
+function getContextualPrompts(pathname: string | null, shipmentId?: string): string[] {
+  if (shipmentId) {
+    return [
+      `Summarize delay risk & SLA posture for ${shipmentId.slice(0, 8)}`,
+      'Compare reroute cost vs. waiting on the current corridor',
+      'Explain demurrage & carbon impact on this waybill',
+    ];
+  }
+  if (pathname?.startsWith('/alerts')) {
+    return [
+      'Rank open disruptions by financial exposure',
+      'Which alerts need immediate reroute approval?',
+      'Summarize SLA penalty exposure across active incidents',
+    ];
+  }
+  if (pathname?.startsWith('/shipments')) {
+    return [
+      'Which shipments are at highest risk of SLA breach?',
+      'Compare sea vs. air delay variance on active lanes',
+      'Summarize overdue and delayed waybills',
+    ];
+  }
+  if (pathname?.startsWith('/insights')) {
+    return [
+      'Highlight key margin & SLA takeaways from this period',
+      'Where can we reduce Scope-3 CO₂ emissions fastest?',
+      'Summarize pending 30-day financial exposure',
+    ];
+  }
+  return [
+    'What is our total active disruption exposure?',
+    'Which corridors are exceeding SLA thresholds?',
+    'Explain demurrage penalties for delayed shipments',
+  ];
+}
+
+function makeWelcomeMessage(): Message {
+  return {
+    id: 'welcome',
+    sender: 'copilot',
+    text: 'Ask about live shipment telemetry, SLA risk, demurrage penalties, or 3-way reroute trade-offs.',
+    timestamp: 'Ready',
+    provenance: 'REAL',
+  };
+}
 
 export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockProps) {
   const pathname = usePathname();
+  const reduced = useReducedMotionPref();
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
   const resolvedShipmentId = useMemo(() => {
     if (activeShipmentId) return activeShipmentId;
     if (pathname?.startsWith('/shipments/')) {
@@ -60,50 +99,92 @@ export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockP
     }
     return undefined;
   }, [activeShipmentId, pathname]);
+
   const { isAuthenticated, isHydrated } = useAuthStore();
 
   const [isOpen, setIsOpen] = useState(false);
   const [dockMode, setDockMode] = useState<DockMode>('sidebar');
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      id: 'welcome',
-      sender: 'copilot',
-      text: 'NexaFreight AI Copilot initialized. I monitor real-time vessel telemetry, demurrage risk, and deterministic reroute trade-offs. How can I assist with your supply chain decisions?',
-      timestamp: 'NOW',
-      provenance: 'REAL',
-    },
-  ]);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showSuggestions, setShowSuggestions] = useState(true);
+  const [messages, setMessages] = useState<Message[]>([makeWelcomeMessage()]);
 
-  // Keyboard shortcut: Escape minimizes Copilot
+  const prompts = useMemo(
+    () => getContextualPrompts(pathname, resolvedShipmentId),
+    [pathname, resolvedShipmentId]
+  );
+
   useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [messages, loading]);
+
+  // Single-topmost Escape handling
+  useEffect(() => {
+    if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) {
-        if (dockMode === 'fullscreen') {
-          setDockMode('sidebar');
-        } else {
-          setIsOpen(false);
-        }
+      if (e.key !== 'Escape') return;
+      if (
+        document.querySelector('[data-escape-layer="shortcuts"]') ||
+        document.querySelector('[data-escape-layer="search"]') ||
+        document.querySelector('[data-escape-layer="reroute"]')
+      ) {
+        return;
+      }
+      e.stopImmediatePropagation();
+      if (dockMode === 'fullscreen') {
+        setDockMode('sidebar');
+      } else {
+        setIsOpen(false);
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
   }, [isOpen, dockMode]);
 
-  // Auth gate & route guard: do not render on login page or before auth hydration
   if (pathname === '/login') return null;
   if (!isHydrated || !isAuthenticated) return null;
+
+  const contextLabel = resolvedShipmentId
+    ? `Waybill ${resolvedShipmentId.slice(0, 8).toUpperCase()}`
+    : pathname === '/'
+      ? 'Control Tower'
+      : pathname?.startsWith('/shipments')
+        ? 'Shipments'
+        : pathname?.startsWith('/alerts')
+          ? 'Disruptions'
+          : pathname?.startsWith('/insights')
+            ? 'Insights'
+            : 'Fleet';
+
+  const handleCopy = (id: string, text: string) => {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedId(id);
+    setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1500);
+  };
+
+  const handleClear = () => {
+    setMessages([makeWelcomeMessage()]);
+    setShowSuggestions(true);
+  };
 
   const handleSend = async (questionText?: string) => {
     const textToSend = (questionText || input).trim();
     if (!textToSend || loading) return;
 
+    const nowLabel = new Date().toLocaleTimeString('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+
     const userMsg: Message = {
       id: String(Date.now()),
       sender: 'user',
       text: textToSend,
-      timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
+      timestamp: nowLabel,
     };
 
     setMessages((prev) => [...prev, userMsg]);
@@ -111,42 +192,39 @@ export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockP
     setLoading(true);
 
     try {
-      // Dynamic context expansion based on current page if user requested a page summary
       let query = textToSend;
       if (textToSend.toLowerCase().includes('summarize this page')) {
-        const pageContext =
-          pathname === '/'
-            ? 'Control Tower global map & active fleet monitoring'
-            : pathname.startsWith('/shipments')
-            ? 'Shipment manifest & multimodal waybill ledger'
-            : pathname.startsWith('/alerts')
-            ? 'Active corridor disruptions & SLA exception feed'
-            : pathname.startsWith('/insights')
-            ? 'Demurrage risk analytics & financial scorecard'
-            : pathname;
-        query = `Provide a concise executive supply-chain summary of current operational state for ${pageContext}. Highlight active risk and recommended interventions.`;
+        query = `Provide a concise executive supply-chain summary of current operational state for ${contextLabel}. Highlight active risk and recommended interventions.`;
       }
 
-      const targetShipment = resolvedShipmentId || undefined;
-      const res = await askCopilot(targetShipment, query);
+      const res = await askCopilot(resolvedShipmentId || undefined, query);
 
       const botMsg: Message = {
         id: String(Date.now() + 1),
         sender: 'copilot',
         text: res.answer || 'Decision guidance generated based on operational telemetry.',
-        timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
-        provenance: (res.provenance as any) || 'DERIVED',
+        timestamp: new Date().toLocaleTimeString('en-GB', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }),
+        provenance: (res.provenance as Message['provenance']) || 'DERIVED',
       };
       setMessages((prev) => [...prev, botMsg]);
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const msgText = err instanceof Error ? err.message : 'Query dispatched.';
       const errorMsg: Message = {
         id: String(Date.now() + 1),
         sender: 'copilot',
         text:
-          err?.message?.includes('503') || err?.message?.includes('network')
-            ? 'Copilot model offline or backend service unavailable. Please check backend connection.'
-            : `Rule-based evaluation: Active corridor risk monitored. Details: ${err?.message || 'Query dispatched.'}`,
-        timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
+          msgText.includes('503') || msgText.includes('network')
+            ? 'Copilot service is temporarily unavailable. Check backend connection and retry.'
+            : `Rule-based guidance: active corridor risk is being monitored. (${msgText})`,
+        timestamp: new Date().toLocaleTimeString('en-GB', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }),
         provenance: 'DERIVED',
       };
       setMessages((prev) => [...prev, errorMsg]);
@@ -155,76 +233,74 @@ export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockP
     }
   };
 
-  // Content body shared across all display modes
+  const dockOptions: Array<{ value: DockMode; label: string }> = [
+    { value: 'sidebar', label: 'Side' },
+    { value: 'floating', label: 'Float' },
+    { value: 'fullscreen', label: 'Full' },
+  ];
+
   const renderChatContent = (isFull: boolean) => (
     <>
-      {/* Header */}
+      {/* Theme-Integrated Editorial Header */}
       <div
-        className="flex items-center justify-between px-4 py-3 border-b flex-shrink-0"
+        className="flex items-center justify-between gap-2 px-4 py-3 border-b flex-shrink-0"
         style={{
-          backgroundColor: 'var(--ink)',
-          borderColor: 'rgba(255,255,255,0.1)',
-          color: 'var(--paper)',
+          backgroundColor: 'var(--bg-subtle)',
+          borderColor: 'var(--border)',
+          color: 'var(--ink-loud)',
         }}
       >
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <div
-            className="w-6 h-6 rounded-[2px] flex items-center justify-center flex-shrink-0"
-            style={{ backgroundColor: 'var(--cobalt)' }}
+            className="w-7 h-7 rounded-[7px] border flex items-center justify-center flex-shrink-0"
+            style={{
+              backgroundColor: 'var(--surface-solid)',
+              borderColor: 'var(--border-strong)',
+              color: 'var(--accent-primary)',
+            }}
           >
-            <Bot className="w-4 h-4 text-white" />
+            <Sparkles className="w-3.5 h-3.5" />
           </div>
-          <div>
-            <div className="font-ui text-[13px] font-bold tracking-wide flex items-center gap-2">
-              <span>AI DECISION COPILOT</span>
-              <ProvenanceChip provenance="REAL" size="sm" />
-              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-[2px] bg-white/10 text-white/80 uppercase">
-                {dockMode}
-              </span>
+          <div className="min-w-0">
+            <div className="font-display text-[14px] font-semibold tracking-[-0.02em] leading-tight truncate">
+              Copilot
             </div>
-            <div className="font-mono text-[9.5px] text-white/60">
-              GEMINI 2.5 + DETERMINISTIC RULES
+            <div className="flex items-center gap-1.5 font-ui text-[10.5px] leading-tight" style={{ color: 'var(--ink-muted)' }}>
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: 'var(--status-jade)' }}
+              />
+              <span className="truncate">{contextLabel}</span>
             </div>
           </div>
         </div>
 
-        {/* Action Controls */}
-        <div className="flex items-center gap-1.5">
-          {/* Mode switch: Toggle between Sidebar and Floating Dock */}
-          {dockMode !== 'fullscreen' && (
-            <button
-              onClick={() => setDockMode(dockMode === 'sidebar' ? 'floating' : 'sidebar')}
-              className="p-1.5 rounded-[2px] hover:bg-white/10 text-white/70 hover:text-white transition-colors flex items-center gap-1 text-[11px] font-mono"
-              title={dockMode === 'sidebar' ? 'Switch to floating window' : 'Adopt full-height sidebar (full height)'}
-              aria-label="Toggle Dock Mode"
-            >
-              {dockMode === 'sidebar' ? (
-                <Layers className="w-3.5 h-3.5" />
-              ) : (
-                <PanelRight className="w-3.5 h-3.5" />
-              )}
-            </button>
-          )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <SlidingTabPill<DockMode>
+            options={dockOptions}
+            value={dockMode}
+            onChange={setDockMode}
+            layoutId="copilot-dock-mode"
+            size="sm"
+          />
 
-          {/* Full Screen Toggle */}
           <button
-            onClick={() => setDockMode(dockMode === 'fullscreen' ? 'sidebar' : 'fullscreen')}
-            className="p-1.5 rounded-[2px] hover:bg-white/10 text-white/70 hover:text-white transition-colors"
-            title={dockMode === 'fullscreen' ? 'Exit full screen' : 'Expand to dedicated full screen'}
-            aria-label="Toggle Full Screen"
+            type="button"
+            onClick={handleClear}
+            className="p-1.5 rounded-[6px] hover:bg-[var(--surface-solid)] transition-colors cursor-pointer"
+            style={{ color: 'var(--ink-muted)' }}
+            title="Clear conversation"
+            aria-label="Clear conversation"
           >
-            {dockMode === 'fullscreen' ? (
-              <Minimize2 className="w-3.5 h-3.5" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5" />
-            )}
+            <Trash2 className="w-3.5 h-3.5" />
           </button>
 
-          {/* Minimize / Close */}
           <button
+            type="button"
             onClick={() => setIsOpen(false)}
-            className="p-1.5 rounded-[2px] hover:bg-white/10 text-white/70 hover:text-white transition-colors"
-            title="Minimize Copilot"
+            className="p-1.5 rounded-[6px] hover:bg-[var(--surface-solid)] transition-colors cursor-pointer"
+            style={{ color: 'var(--ink-muted)' }}
+            title="Close Copilot"
             aria-label="Close Copilot"
           >
             <X className="w-4 h-4" />
@@ -232,78 +308,95 @@ export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockP
         </div>
       </div>
 
-      {/* Quick Context & Status Strip */}
+      {/* Quick Actions Bar */}
       <div
-        className="px-4 py-2 border-b flex items-center justify-between text-[10.5px] font-mono flex-shrink-0"
+        className="px-3.5 py-2 border-b flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-shrink-0"
         style={{
-          backgroundColor: 'var(--bg-subtle)',
-          borderColor: 'var(--border-hairline)',
-          color: 'var(--text-secondary)',
-        }}
-      >
-        <span className="truncate">
-          CONTEXT: {resolvedShipmentId ? `WAYBILL ${resolvedShipmentId}` : pathname === '/' ? 'GLOBAL CONTROL TOWER' : pathname.replace('/', '').toUpperCase() || 'FLEET DISPATCH'}
-        </span>
-        <span className="flex items-center gap-1.5 text-[var(--moss-positive)] font-bold flex-shrink-0">
-          <span className="w-1.5 h-1.5 rounded-full bg-[var(--moss-positive)] animate-pulse" />
-          READY
-        </span>
-      </div>
-
-      {/* Tactical Quick Suggestion Prompts */}
-      <div
-        className="px-3 py-2 border-b flex items-center gap-2 overflow-x-auto no-scrollbar flex-shrink-0"
-        style={{
-          backgroundColor: 'var(--paper)',
-          borderColor: 'var(--border-hairline)',
+          backgroundColor: 'var(--surface-raised)',
+          borderColor: 'var(--border)',
         }}
       >
         <button
+          type="button"
           onClick={() => handleSend('Summarize this page')}
           disabled={loading}
-          className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono rounded-[2px] border border-[var(--border-hairline)] hover:border-[var(--cobalt)] hover:text-[var(--cobalt)] bg-[var(--bg-subtle)] text-[var(--ink)] whitespace-nowrap transition-colors flex-shrink-0"
-          title="Summarize the active screen and operational status"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-ui text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer hover:border-[var(--accent-primary)] disabled:opacity-50"
+          style={{
+            backgroundColor: 'var(--surface-solid)',
+            borderColor: 'var(--border)',
+            color: 'var(--ink-body)',
+          }}
         >
-          <FileText className="w-3 h-3 text-[var(--cobalt)]" />
-          Summarize this page
+          <FileText className="w-3 h-3" style={{ color: 'var(--accent-primary)' }} />
+          Summarize view
         </button>
 
         <button
-          onClick={() => handleSend('Suggest questions...')}
-          disabled={loading}
-          className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono rounded-[2px] border border-[var(--border-hairline)] hover:border-[var(--cobalt)] hover:text-[var(--cobalt)] bg-[var(--bg-subtle)] text-[var(--ink)] whitespace-nowrap transition-colors flex-shrink-0"
-          title="Generate analytical prompts for current context"
+          type="button"
+          onClick={() => setShowSuggestions((v) => !v)}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-ui text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer hover:border-[var(--accent-primary)]"
+          style={{
+            backgroundColor: showSuggestions
+              ? 'color-mix(in srgb, var(--accent-primary) 10%, var(--surface-solid))'
+              : 'var(--surface-solid)',
+            borderColor: showSuggestions ? 'var(--accent-primary)' : 'var(--border)',
+            color: showSuggestions ? 'var(--accent-primary)' : 'var(--ink-body)',
+          }}
         >
-          <HelpCircle className="w-3 h-3 text-[var(--amber-warning)]" />
-          Suggest questions...
+          <Lightbulb className="w-3 h-3" />
+          Suggestions
         </button>
       </div>
 
-      {/* Messages Feed */}
+      {/* Message Stream */}
       <div
-        className="flex-1 overflow-y-auto p-4 space-y-3.5 font-ui"
-        style={{ backgroundColor: 'var(--paper)' }}
+        ref={scrollRef}
+        className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3 font-ui"
+        style={{ backgroundColor: 'var(--surface-solid)' }}
       >
         {messages.map((msg) => (
-          <div
+          <motion.div
             key={msg.id}
+            initial={reduced ? { opacity: 1 } : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={reduced ? { duration: 0 } : SPRING_SNAPPY}
             className={`flex flex-col ${msg.sender === 'user' ? 'items-end' : 'items-start'}`}
           >
-            <div className="flex items-center gap-1.5 mb-1 px-1">
-              <span className="font-mono text-[9.5px] text-[var(--text-secondary)]">
-                {msg.sender === 'user' ? 'OPERATOR' : 'COPILOT'} · {msg.timestamp}
+            <div className="flex items-center gap-1.5 mb-1 px-0.5">
+              <span className="font-ui text-[10.5px] font-medium" style={{ color: 'var(--ink-muted)' }}>
+                {msg.sender === 'user' ? 'You' : 'Copilot'} · {msg.timestamp}
               </span>
-              {msg.provenance && (
-                <ProvenanceChip provenance={msg.provenance} size="sm" />
+              {msg.sender === 'copilot' && msg.provenance && (
+                <ProvenanceChip provenance={msg.provenance} size="xs" />
+              )}
+              {msg.sender === 'copilot' && msg.id !== 'welcome' && (
+                <button
+                  type="button"
+                  onClick={() => handleCopy(msg.id, msg.text)}
+                  className="p-0.5 rounded hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
+                  style={{ color: 'var(--ink-muted)' }}
+                  title="Copy answer"
+                  aria-label="Copy answer"
+                >
+                  {copiedId === msg.id ? (
+                    <Check className="w-3 h-3" style={{ color: 'var(--status-jade)' }} />
+                  ) : (
+                    <Copy className="w-3 h-3" />
+                  )}
+                </button>
               )}
             </div>
 
             <div
-              className={`p-3 rounded-[3px] text-[12.5px] leading-relaxed ${isFull ? 'max-w-[80%]' : 'max-w-[92%]'}`}
+              className={`px-3.5 py-2.5 rounded-[10px] text-[12.5px] leading-relaxed border ${
+                isFull ? 'max-w-[78%]' : 'max-w-[92%]'
+              }`}
               style={{
-                backgroundColor: msg.sender === 'user' ? 'var(--cobalt)' : 'var(--bg-subtle)',
-                color: msg.sender === 'user' ? '#FFFFFF' : 'var(--ink)',
-                border: msg.sender === 'user' ? 'none' : '1px solid var(--border-hairline)',
+                backgroundColor:
+                  msg.sender === 'user' ? 'var(--ink-loud)' : 'var(--bg-subtle)',
+                color: msg.sender === 'user' ? 'var(--surface-solid)' : 'var(--ink-body)',
+                borderColor:
+                  msg.sender === 'user' ? 'var(--ink-loud)' : 'var(--border)',
                 whiteSpace: msg.sender === 'user' ? 'pre-wrap' : 'normal',
               }}
             >
@@ -313,162 +406,216 @@ export default function CopilotQuickDock({ activeShipmentId }: CopilotQuickDockP
                 msg.text
               )}
             </div>
-          </div>
+          </motion.div>
         ))}
 
         {loading && (
-          <div className="flex items-center gap-2.5 p-3 rounded-[3px] text-[12px] bg-[var(--bg-subtle)] border border-[var(--border-hairline)] w-fit">
-            <Loader2 className="w-4 h-4 animate-spin text-[var(--cobalt)]" />
-            <span className="font-mono text-[10.5px] text-[var(--text-secondary)]">
-              Evaluating live maritime telemetry & deterministic reroute trade-offs...
+          <div
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-[10px] border font-ui text-[12px]"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border)',
+              color: 'var(--ink-muted)',
+            }}
+          >
+            <span className="inline-flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full animate-bounce" style={{ backgroundColor: 'var(--accent-primary)', animationDelay: '0ms' }} />
+              <span className="w-1.5 h-1.5 rounded-full animate-bounce" style={{ backgroundColor: 'var(--accent-primary)', animationDelay: '120ms' }} />
+              <span className="w-1.5 h-1.5 rounded-full animate-bounce" style={{ backgroundColor: 'var(--accent-primary)', animationDelay: '240ms' }} />
             </span>
+            <span>Analyzing telemetry &amp; trade-offs…</span>
           </div>
         )}
       </div>
 
-      {/* Tactical Quick Prompts Carousel */}
-      <div
-        className="p-2.5 border-t flex flex-col gap-1.5 flex-shrink-0"
-        style={{
-          backgroundColor: 'var(--bg-subtle)',
-          borderColor: 'var(--border-hairline)',
-        }}
-      >
-        <div className="text-[9.5px] font-mono text-[var(--text-secondary)] tracking-wider">
-          TACTICAL DISPATCH INQUIRIES:
-        </div>
-        <div className="flex flex-col gap-1">
-          {TACTICAL_PROMPTS.map((prompt, idx) => (
-            <button
-              key={idx}
-              onClick={() => handleSend(prompt)}
-              disabled={loading}
-              className="text-left px-2.5 py-1 text-[11px] font-mono rounded-[2px] border border-[var(--border-hairline)] hover:border-[var(--cobalt)] hover:text-[var(--cobalt)] transition-colors truncate disabled:opacity-50"
-              style={{
-                backgroundColor: 'var(--paper)',
-                color: 'var(--ink)',
-              }}
-            >
-              › {prompt}
-            </button>
-          ))}
-        </div>
-      </div>
+      {/* Collapsible Context-Aware Prompts */}
+      <AnimatePresence initial={false}>
+        {showSuggestions && (
+          <motion.div
+            initial={reduced ? { opacity: 1 } : { height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={reduced ? { opacity: 0 } : { height: 0, opacity: 0 }}
+            transition={reduced ? { duration: 0 } : { duration: 0.16 }}
+            className="border-t overflow-hidden flex-shrink-0"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border)',
+            }}
+          >
+            <div className="p-2.5 flex flex-col gap-1.5">
+              {prompts.map((prompt, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => handleSend(prompt)}
+                  disabled={loading}
+                  className="text-left px-3 py-1.5 rounded-[7px] border font-ui text-[11.5px] transition-colors truncate cursor-pointer disabled:opacity-50 hover:border-[var(--accent-primary)] hover:bg-[var(--surface-raised)]"
+                  style={{
+                    backgroundColor: 'var(--surface-solid)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--ink-body)',
+                  }}
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {/* Input Footer */}
+      {/* Clean Composer Input */}
       <div
         className="p-3 border-t flex items-center gap-2 flex-shrink-0"
         style={{
-          backgroundColor: 'var(--paper)',
-          borderColor: 'var(--border-hairline)',
+          backgroundColor: 'var(--surface-solid)',
+          borderColor: 'var(--border)',
         }}
       >
         <input
           type="text"
-          placeholder="Ask Copilot (e.g. assess Red Sea route or demurrage risk)..."
+          placeholder={`Ask about ${contextLabel.toLowerCase()}…`}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && handleSend()}
-          className="flex-1 px-3 py-2 text-[12px] font-mono rounded-[2px] border focus:outline-none focus:border-[var(--cobalt)] transition-colors"
+          className="flex-1 h-9 px-3 font-ui text-[12.5px] rounded-[8px] border focus:outline-none focus:border-[var(--accent-primary)] transition-colors"
           style={{
             backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-hairline)',
-            color: 'var(--ink)',
+            borderColor: 'var(--border)',
+            color: 'var(--ink-loud)',
           }}
         />
 
-        <button
+        <motion.button
+          type="button"
+          whileTap={reduced ? undefined : { scale: 0.94 }}
           onClick={() => handleSend()}
           disabled={loading || !input.trim()}
-          className="px-3 py-2 rounded-[2px] flex items-center justify-center transition-colors disabled:opacity-40"
+          className="w-9 h-9 rounded-[8px] flex items-center justify-center transition-opacity disabled:opacity-35 cursor-pointer hover:opacity-90 shrink-0"
           style={{
-            backgroundColor: 'var(--cobalt)',
-            color: '#FFFFFF',
+            backgroundColor: 'var(--ink-loud)',
+            color: 'var(--surface-solid)',
           }}
-          aria-label="Send query"
+          aria-label="Send message"
         >
-          <Send className="w-4 h-4" />
-        </button>
+          <ArrowUp className="w-4 h-4" />
+        </motion.button>
       </div>
     </>
   );
 
   return (
     <>
-      {/* 1. Tactical Full-Height Right Sidebar Mode */}
-      {isOpen && dockMode === 'sidebar' && (
-        <aside
-          className="fixed top-0 right-0 bottom-0 w-[440px] max-w-[95vw] h-screen z-[1080] flex flex-col border-l transition-colors duration-200"
-          style={{
-            backgroundColor: 'var(--paper)',
-            borderColor: 'var(--border-hairline)',
-            boxShadow: 'none',
-          }}
-          aria-label="AI Decision Copilot Sidebar"
-        >
-          {renderChatContent(false)}
-        </aside>
-      )}
-
-      {/* 2. Full Screen Mode (Dedicated Large Command View) */}
-      {isOpen && dockMode === 'fullscreen' && (
-        <div
-          className="fixed inset-0 z-[1090] bg-black/40 flex items-center justify-center p-3 md:p-6"
-          aria-modal="true"
-          role="dialog"
-        >
-          <div
-            className="w-full max-w-5xl h-full max-h-[96vh] rounded-[3px] flex flex-col overflow-hidden border"
+      <AnimatePresence>
+        {isOpen && dockMode === 'sidebar' && (
+          <motion.aside
+            key="copilot-sidebar"
+            data-escape-layer="copilot"
+            initial={reduced ? { opacity: 1 } : { opacity: 0, x: 36 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, x: 36 }}
+            transition={reduced ? { duration: 0 } : DRAWER_EASE}
+            className="fixed top-0 right-0 bottom-0 w-[410px] max-w-[95vw] h-screen z-[1080] flex flex-col border-l"
             style={{
-              backgroundColor: 'var(--paper)',
-              borderColor: 'var(--border-hairline)',
-              boxShadow: 'none',
+              backgroundColor: 'var(--surface-solid)',
+              borderColor: 'var(--border)',
+              boxShadow: 'var(--shadow-editorial)',
             }}
-          >
-            {renderChatContent(true)}
-          </div>
-        </div>
-      )}
-
-      {/* 3. Floating Window Mode (Bottom-Right Compact Dock) */}
-      {isOpen && dockMode === 'floating' && (
-        <div className="fixed bottom-16 right-4 z-[1080] flex flex-col items-end select-none">
-          <div
-            className="w-[390px] max-w-[calc(100vw-32px)] h-[540px] rounded-[3px] flex flex-col overflow-hidden border"
-            style={{
-              backgroundColor: 'var(--paper)',
-              borderColor: 'var(--border-hairline)',
-              boxShadow: 'none',
-            }}
+            aria-label="Nexa Copilot Sidebar"
           >
             {renderChatContent(false)}
-          </div>
-        </div>
-      )}
+          </motion.aside>
+        )}
 
-      {/* Standby Trigger Pill (Always accessible at bottom right) */}
-      <div className="fixed bottom-4 right-4 z-[1075] flex items-center gap-2 select-none">
-        <button
-          onClick={() => setIsOpen((prev) => !prev)}
-          className="flex items-center gap-2 px-3 py-2 rounded-[3px] border transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cobalt)] hover:border-[var(--cobalt)]"
-          style={{
-            backgroundColor: isOpen ? 'var(--cobalt)' : 'var(--ink)',
-            borderColor: 'var(--border-hairline)',
-            color: '#FFFFFF',
-            boxShadow: 'none',
-          }}
-          title={isOpen ? 'Collapse AI Copilot' : 'Open AI Decision Copilot (Sidebar / Full Screen)'}
-          aria-expanded={isOpen}
-        >
-          <div className="relative flex items-center justify-center">
-            <span className="w-2 h-2 rounded-full bg-[var(--moss-positive)] animate-pulse" />
-          </div>
-          <span className="font-mono text-[11px] font-bold tracking-wider uppercase">
-            AI COPILOT // {isOpen ? 'ACTIVE' : 'STANDBY'}
-          </span>
-          <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
-        </button>
-      </div>
+        {isOpen && dockMode === 'fullscreen' && (
+          <motion.div
+            key="copilot-fullscreen"
+            data-escape-layer="copilot"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={reduced ? { duration: 0 } : { duration: 0.18 }}
+            className="fixed inset-0 z-[1090] flex items-center justify-center p-3 md:p-6"
+            style={{ backgroundColor: 'var(--surface-scrim)' }}
+            aria-modal="true"
+            role="dialog"
+          >
+            <motion.div
+              initial={reduced ? { opacity: 1 } : { opacity: 0, scale: 0.98 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.98 }}
+              transition={reduced ? { duration: 0 } : DRAWER_EASE}
+              className="w-full max-w-4xl h-full max-h-[88vh] rounded-[12px] flex flex-col overflow-hidden border"
+              style={{
+                backgroundColor: 'var(--surface-solid)',
+                borderColor: 'var(--border)',
+                boxShadow: 'var(--shadow-editorial)',
+              }}
+            >
+              {renderChatContent(true)}
+            </motion.div>
+          </motion.div>
+        )}
+
+        {isOpen && dockMode === 'floating' && (
+          <motion.div
+            key="copilot-floating"
+            data-escape-layer="copilot"
+            initial={reduced ? { opacity: 1 } : { opacity: 0, y: 14, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: 14, scale: 0.98 }}
+            transition={reduced ? { duration: 0 } : DRAWER_EASE}
+            className="fixed bottom-[118px] sm:bottom-16 right-4 z-[1080] flex flex-col items-end"
+          >
+            <div
+              className="w-[380px] max-w-[calc(100vw-32px)] h-[500px] max-h-[72vh] rounded-[12px] flex flex-col overflow-hidden border"
+              style={{
+                backgroundColor: 'var(--surface-solid)',
+                borderColor: 'var(--border)',
+                boxShadow: 'var(--shadow-editorial)',
+              }}
+            >
+              {renderChatContent(false)}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Subtle Theme-Blended Floating Trigger Pill */}
+      <AnimatePresence>
+        {!isOpen && (
+          <motion.div
+            initial={reduced ? { opacity: 1 } : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: 8 }}
+            transition={reduced ? { duration: 0 } : { duration: 0.16 }}
+            className="fixed bottom-[68px] sm:bottom-4 right-4 z-[1050] select-none"
+          >
+            <motion.button
+              type="button"
+              whileTap={reduced ? undefined : { scale: 0.96 }}
+              onClick={() => setIsOpen(true)}
+              className="flex items-center gap-2 h-9 px-3.5 rounded-full border backdrop-blur-md transition-colors cursor-pointer hover:border-[var(--accent-primary)]"
+              style={{
+                backgroundColor: 'var(--surface-glass)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--ink-loud)',
+                boxShadow: 'var(--shadow-editorial)',
+              }}
+              title="Open Copilot"
+              aria-expanded={isOpen}
+            >
+              <Sparkles
+                className="w-3.5 h-3.5"
+                style={{ color: 'var(--accent-primary)' }}
+              />
+              <span className="font-ui text-[12px] font-medium whitespace-nowrap">
+                Ask Copilot
+              </span>
+            </motion.button>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </>
   );
 }

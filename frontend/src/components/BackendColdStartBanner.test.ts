@@ -26,7 +26,7 @@ describe('BackendColdStartBanner Component', () => {
       expect(url).toBe('http://127.0.0.1:8000/healthz');
     });
 
-    it('falls back to live Render backend on vercel.app when origin is localhost (prevent mixed-content / unreachable client localhost)', () => {
+    it('falls back to live Render backend on vercel.app when origin is localhost', () => {
       const url = resolveHealthUrl('nexafreight.vercel.app', 'https:', 'http://localhost:8000');
       expect(url).toBe('https://nexafreight-backend.onrender.com/healthz');
     });

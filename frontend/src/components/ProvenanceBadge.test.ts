@@ -1,9 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { getProvenanceConfig, getProvenanceBadgeHtml } from './ProvenanceBadge';
 
-// Chartroom contract (DESIGN.md): flat chips, ink text, law-palette dots.
-// Labels are the four provenance classes: REAL / CALIBRATED / DERIVED / SIMULATED.
-describe('ProvenanceBadge helpers (Chartroom contract)', () => {
+describe('ProvenanceBadge helpers', () => {
   it('maps REAL to REAL with moss dot and ink text', () => {
     const cfg = getProvenanceConfig('REAL');
     expect(cfg.label).toBe('REAL');
