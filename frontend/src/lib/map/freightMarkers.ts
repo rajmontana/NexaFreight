@@ -1,52 +1,32 @@
-/**
- * Chartroom freight markers — scaled, high-contrast silhouettes with solid
- * light background disc for sharp readability across paper and vector maps.
- *
- * Design rules:
- *   · Consistent ink/cobalt palette for operational precision.
- *   · Fill is --cobalt (#2547C8), outline is --ink (#16181D).
- *   · Solid white/paper circular disc behind silhouette ensures high light-contrast against map tiles.
- *   · Interior cut-outs in --paper (#FFFFFF) provide crisp visual structure.
- *   · SLA ring treatment:
- *       - nominal: 1px ink ring
- *       - at_risk: dashed ink ring
- *       - breached: 2px solid ink ring
- *   · Scaled to 32px for clear readability.
- */
-
-/** Chartroom tokens, mirrored from globals.css :root. */
 export const CHARTROOM = {
-  paper: '#F6F7F4',
-  ink: '#16181D',
-  cobalt: '#2547C8',
-  cobaltPressed: '#1D3AA6',
+  paper: '#F4F2EA',
+  ink: '#1C1B18',
+  cobalt: '#2E6B9E',
+  cobaltPressed: '#1F4D74',
   hairline: '#D4D5D0',
 } as const;
 
-/** Corridor-matched high-contrast palette for multimodal freight assets.
- *  #2547C8 (--cobalt) is reserved for active selection rings/halos & focus states. */
 export const ASSET_PALETTE = {
   VESSEL: {
-    fill: '#1D4ED8', // Maritime Blue (distinct from #2547C8 selection halo)
-    ring: '#16181D',
+    fill: '#2E6B9E',
+    ring: '#1C1B18',
   },
   TRUCK: {
-    fill: '#3E6B4F', // Highway Moss / Emerald
-    ring: '#16181D',
+    fill: '#0F6B5B',
+    ring: '#1C1B18',
   },
   FLIGHT: {
-    fill: '#B54708', // Aviation Amber-Ochre (WCAG AA >= 4.5:1 on light paper)
-    ring: '#16181D',
+    fill: '#A7531B',
+    ring: '#1C1B18',
   },
   TRAIN: {
-    fill: '#475569', // Freight Rail Slate
-    ring: '#16181D',
+    fill: '#5F509D',
+    ring: '#1C1B18',
   },
 } as const;
 
 export type FreightAsset = 'VESSEL' | 'TRUCK' | 'FLIGHT' | 'TRAIN';
 
-/** Ring treatment communicates SLA state. */
 export type MarkerState = 'nominal' | 'at_risk' | 'breached';
 
 function ringFor(state: MarkerState): { stroke: string; dash: string; width: number } {
@@ -60,19 +40,12 @@ function ringFor(state: MarkerState): { stroke: string; dash: string; width: num
   }
 }
 
-/**
- * Bold, high-contrast silhouettes on a 24×24 grid.
- * Solid cobalt body with white cutouts for sharp recognition.
- * All silhouettes are dimensioned to sit comfortably inside the 10.6px radius
- * disc with generous breathing room, preventing any ring collision or rotation clipping.
- */
 function bodyFor(asset: FreightAsset): string {
   const fill = ASSET_PALETTE[asset].fill;
   const cut = CHARTROOM.paper;
 
   switch (asset) {
     case 'VESSEL':
-      // Distinct container cargo ship: pointed flared bow cutwater, 3 tiers of container cargo bays, aft navigation bridge with wings.
       return `
         <path d="M12 3.6 C11.2 5.0 8.4 7.2 8.4 9.0 V17.4 C8.4 18.8 9.4 19.6 12 19.6 C14.6 19.6 15.6 18.8 15.6 17.4 V9.0 C15.6 7.2 12.8 5.0 12 3.6 Z" fill="${fill}"/>
         <polygon points="12,4.4 11.2,6.2 12.8,6.2" fill="${cut}"/>
@@ -86,7 +59,6 @@ function bodyFor(asset: FreightAsset): string {
         <rect x="11.2" y="17.8" width="1.6" height="0.8" rx="0.2" fill="${fill}"/>
       `;
     case 'TRUCK':
-      // Class-8 heavy cargo semi-truck: tractor cab, aero mirrors, 53ft trailer with container ribs.
       return `
         <path d="M8.2 4.2 C8.2 3.8 8.7 3.5 9.4 3.5 H14.6 C15.3 3.5 15.8 3.8 15.8 4.2 V8.2 H8.2 Z" fill="${fill}"/>
         <rect x="9.3" y="4.5" width="5.4" height="1.8" rx="0.3" fill="${cut}"/>
@@ -98,7 +70,6 @@ function bodyFor(asset: FreightAsset): string {
         <line x1="8.8" y1="16.4" x2="15.2" y2="16.4" stroke="${cut}" stroke-width="0.8"/>
       `;
     case 'TRAIN':
-      // Locomotive engine and intermodal container consist on scaled rail tracks.
       return `
         <rect x="7.8" y="4.2" width="8.4" height="11.2" rx="1.2" fill="${fill}"/>
         <path d="M9.0 5.2 H15.0 V6.8 C15.0 7.2 14.6 7.5 14.2 7.5 H9.8 C9.4 7.5 9.0 7.2 9.0 6.8 Z" fill="${cut}"/>
@@ -118,7 +89,6 @@ function bodyFor(asset: FreightAsset): string {
       `;
     case 'FLIGHT':
     default:
-      // High-aspect swept-wing widebody cargo freighter with twin turbofan engines, safely scaled to avoid clipping.
       return `
         <path d="M12 3.8 C11.3 3.8 10.8 4.6 10.8 5.6 V9.6 L4.6 13.8 V15.2 L10.8 12.8 V17.4 L8.6 19.0 V20.2 L12 19.5 L15.4 20.2 V19.0 L13.2 17.4 V12.8 L19.4 15.2 V13.8 L13.2 9.6 V5.6 C13.2 4.6 12.7 3.8 12 3.8 Z" fill="${fill}"/>
         <rect x="7.8" y="11.6" width="1.4" height="2.6" rx="0.5" fill="${cut}"/>
@@ -128,14 +98,6 @@ function bodyFor(asset: FreightAsset): string {
   }
 }
 
-/**
- * Full marker HTML for a moving freight asset.
- *
- * @param asset    mode silhouette to draw
- * @param heading  degrees clockwise from north; the marker rotates to match
- * @param state    SLA treatment applied to the hairline ring
- * @param size     outer box in px (default 32)
- */
 export function freightMarkerHtml(
   asset: FreightAsset,
   heading = 0,
@@ -156,10 +118,6 @@ export function freightMarkerHtml(
   );
 }
 
-/**
- * Static node marker (port / warehouse / airport): a hairline ink square with
- * a cobalt core. Deliberately geometric so it never competes with a vessel.
- */
 export function freightNodeHtml(kind: 'PORT' | 'WAREHOUSE' | 'AIRPORT', size = 16): string {
   const s = size;
   const core = kind === 'PORT' ? CHARTROOM.cobalt : kind === 'AIRPORT' ? CHARTROOM.cobaltPressed : CHARTROOM.ink;
@@ -180,10 +138,6 @@ export function freightNodeHtml(kind: 'PORT' | 'WAREHOUSE' | 'AIRPORT', size = 1
   );
 }
 
-/**
- * Paint spec for maplibre circle layers that used to glow.
- * Flat cobalt, hairline ink stroke, constant opacity — no `circle-blur`.
- */
 export function flatCirclePaint(opts?: {
   radius?: number;
   color?: string;
@@ -200,10 +154,6 @@ export function flatCirclePaint(opts?: {
   };
 }
 
-/**
- * Draw a mode-colored freight asset badge onto a 2D canvas for MapLibre native
- * WebGL symbol layers (eliminating per-marker DOM overhead and 60fps reflows).
- */
 export function drawFreightAssetIcon(
   ctx: CanvasRenderingContext2D,
   asset: FreightAsset,
@@ -217,7 +167,6 @@ export function drawFreightAssetIcon(
   ctx.save();
   ctx.scale(scale, scale);
 
-  // Light-paper circular disc + crisp hairline ink ring
   ctx.beginPath();
   ctx.arc(12, 12, 10.6, 0, Math.PI * 2);
   ctx.fillStyle = cut;
@@ -231,7 +180,6 @@ export function drawFreightAssetIcon(
 
   switch (asset) {
     case 'VESSEL': {
-      // Container cargo ship silhouette pointing North (0 deg)
       ctx.beginPath();
       ctx.moveTo(12, 3.6);
       ctx.bezierCurveTo(11.2, 5.0, 8.4, 7.2, 8.4, 9.0);
@@ -261,7 +209,6 @@ export function drawFreightAssetIcon(
       break;
     }
     case 'TRUCK': {
-      // Class-8 semi-truck silhouette pointing North
       ctx.beginPath();
       ctx.roundRect(8.2, 3.5, 7.6, 4.7, 0.8);
       ctx.fill();
@@ -280,7 +227,6 @@ export function drawFreightAssetIcon(
       break;
     }
     case 'TRAIN': {
-      // Intermodal rail locomotive silhouette
       ctx.beginPath();
       ctx.roundRect(7.8, 4.2, 8.4, 11.2, 1.2);
       ctx.fill();
@@ -302,7 +248,6 @@ export function drawFreightAssetIcon(
     }
     case 'FLIGHT':
     default: {
-      // Swept-wing cargo jet pointing North
       ctx.beginPath();
       ctx.moveTo(12, 3.8);
       ctx.lineTo(10.8, 5.6);

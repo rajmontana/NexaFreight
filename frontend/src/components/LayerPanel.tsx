@@ -1,28 +1,39 @@
 'use client';
 
-import { memo, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { memo, useEffect } from 'react';
+import { motion } from 'framer-motion';
 import {
-  Ship, Anchor, AlertTriangle, CloudLightning,
-  Plane, Sun, Activity, X, Filter
+  Ship,
+  Anchor,
+  AlertTriangle,
+  CloudLightning,
+  Plane,
+  Sun,
+  Activity,
+  X,
+  Filter,
 } from 'lucide-react';
+import {
+  DEFAULT_ACTIVE_LAYERS,
+  type LayerToggleKey,
+} from '@/types/panels';
+import { DRAWER_EASE, SPRING_SNAPPY } from '@/components/ui/animate';
+import { useReducedMotionPref } from '@/hooks/useReducedMotionPref';
 
-interface LayerPanelProps {
-  data: any;
+export interface LayerPanelProps {
+  data?: Record<string, unknown[]>;
+  counts?: Partial<Record<LayerToggleKey, number>>;
   activeLayers: Record<string, boolean>;
   setActiveLayers: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
   isMobile?: boolean;
-  theme?: 'core' | 'ghost';
-  setTheme?: (theme: 'core' | 'ghost') => void;
-  capabilities?: Record<string, boolean>;
   onClose?: () => void;
 }
 
 interface LayerItem {
-  key: string;
+  key: LayerToggleKey;
   label: string;
   description: string;
-  icon?: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
+  icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
   count?: number;
 }
 
@@ -31,7 +42,7 @@ interface LayerCategory {
   items: LayerItem[];
 }
 
-function ToggleSwitch({ active }: { active: boolean }) {
+function ToggleSwitch({ active, reduced }: { active: boolean; reduced: boolean }) {
   return (
     <span
       role="presentation"
@@ -39,10 +50,10 @@ function ToggleSwitch({ active }: { active: boolean }) {
       style={{ width: 32, height: 18 }}
     >
       <div
-        className="absolute inset-0 rounded-full transition-all duration-200"
+        className="absolute inset-0 rounded-full transition-colors duration-200 border"
         style={{
-          background: active ? 'var(--cobalt)' : 'var(--paper-contrast, #EAEBE6)',
-          border: active ? '1px solid var(--cobalt)' : '1px solid var(--border-hairline)',
+          backgroundColor: active ? 'var(--accent-primary)' : 'var(--bg-subtle)',
+          borderColor: active ? 'var(--accent-primary)' : 'var(--border-strong)',
         }}
       />
       <motion.div
@@ -50,10 +61,10 @@ function ToggleSwitch({ active }: { active: boolean }) {
         style={{
           width: 12,
           height: 12,
-          background: active ? '#FFFFFF' : 'var(--text-secondary)',
+          backgroundColor: active ? '#FFFFFF' : 'var(--ink-muted)',
         }}
         animate={{ left: active ? 16 : 2 }}
-        transition={{ type: 'spring', stiffness: 500, damping: 30 }}
+        transition={reduced ? { duration: 0 } : SPRING_SNAPPY}
       />
     </span>
   );
@@ -61,40 +72,58 @@ function ToggleSwitch({ active }: { active: boolean }) {
 
 function LayerPanel({
   data,
+  counts,
   activeLayers,
   setActiveLayers,
-  isMobile,
+  isMobile = false,
   onClose,
 }: LayerPanelProps) {
+  const reduced = useReducedMotionPref();
+
+  // Topmost Escape handling (below shortcuts, search, reroute, copilot, alerts)
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && onClose) onClose();
+    if (!onClose) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (
+        e.defaultPrevented ||
+        document.querySelector('[data-escape-layer="shortcuts"]') ||
+        document.querySelector('[data-escape-layer="search"]') ||
+        document.querySelector('[data-escape-layer="reroute"]') ||
+        document.querySelector('[data-escape-layer="copilot"]') ||
+        document.querySelector('[data-escape-layer="alerts"]')
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      onClose();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [onClose]);
 
-  const toggle = (key: string) => {
+  const toggle = (key: LayerToggleKey) => {
     setActiveLayers((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const getEntityCount = (key: string): number | undefined => {
-    if (!data) return undefined;
+  const getEntityCount = (key: LayerToggleKey): number | undefined => {
+    if (counts && counts[key] !== undefined) return counts[key];
     switch (key) {
       case 'maritime':
-        return data.maritime_ships?.length ?? (data.maritime_ports?.length ? data.maritime_ports.length : undefined);
-      case 'ports':
-        return data.maritime_ports?.length ?? 578;
-      case 'active_ports_only':
-        return 16;
+        return data?.maritime_ships?.length;
       case 'routes':
-        return 12;
+        return data?.routes?.length;
+      case 'ports':
+        return data?.maritime_ports?.length;
+      case 'active_ports_only':
+        return counts?.active_ports_only;
       case 'disruptions':
-        return 4;
+        return data?.disruptions?.length;
       case 'weather':
-        return data.weather_events?.length ?? 0;
+        return data?.weather_events?.length ?? 0;
       case 'flights':
-        return data.commercial_flights?.length ?? 0;
+        return data?.commercial_flights?.length;
       default:
         return undefined;
     }
@@ -107,29 +136,30 @@ function LayerPanel({
         {
           key: 'maritime',
           label: 'Active Vessels & AIS',
-          description: 'Live cargo container ships and tankers',
+          description: 'Live cargo container ships & tankers',
           icon: Ship,
           count: getEntityCount('maritime'),
         },
         {
           key: 'routes',
           label: 'Multimodal Corridors',
-          description: 'Global ocean lanes, rail & highway networks',
+          description: 'Active ocean, rail & highway corridors',
           icon: Activity,
           count: getEntityCount('routes'),
         },
         {
           key: 'ports',
-          label: 'Global Ports',
-          description: 'All 578 UN/LOCODE container hubs',
+          label: 'Global Ports & Depots',
+          description: 'UN/LOCODE container hubs & inland terminals',
           icon: Anchor,
           count: getEntityCount('ports'),
         },
         {
           key: 'active_ports_only',
           label: 'In-Transit Ports Only',
-          description: 'Focus on active origins, destinations & chokepoints',
+          description: 'Filter to corridor endpoints & congested hubs',
           icon: Filter,
+          count: getEntityCount('active_ports_only'),
         },
       ],
     },
@@ -139,14 +169,14 @@ function LayerPanel({
         {
           key: 'disruptions',
           label: 'Disruption Sonar Rings',
-          description: 'Red Sea, Suez, Malacca & chokepoint alerts',
+          description: 'Active route & chokepoint alerts',
           icon: AlertTriangle,
           count: getEntityCount('disruptions'),
         },
         {
           key: 'weather',
           label: 'Marine Weather & Cyclones',
-          description: 'Severe gale force, typhoon & storm cells',
+          description: 'Standby meteorological telemetry feed',
           icon: CloudLightning,
           count: getEntityCount('weather'),
         },
@@ -158,14 +188,14 @@ function LayerPanel({
         {
           key: 'flights',
           label: 'Air Freight Corridors',
-          description: 'Scheduled cargo aircraft & hub links',
+          description: 'Cargo aircraft arcs & airport gateways',
           icon: Plane,
           count: getEntityCount('flights'),
         },
         {
           key: 'day_night',
           label: 'Solar Terminator',
-          description: 'Global daylight & nighttime boundary',
+          description: 'Real-time daylight & night hemisphere boundary',
           icon: Sun,
         },
       ],
@@ -174,33 +204,45 @@ function LayerPanel({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: -8, scale: 0.98 }}
+      data-escape-layer="layers"
+      role="dialog"
+      aria-label="Map Telemetry Layers"
+      initial={reduced ? { opacity: 1 } : { opacity: 0, y: -8, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: -8, scale: 0.98 }}
-      transition={{ duration: 0.15, ease: 'easeOut' }}
-      className={`w-80 max-w-[calc(100vw-32px)] flex flex-col pointer-events-auto select-none rounded-[3px] border ${
+      exit={reduced ? { opacity: 0 } : { opacity: 0, y: -8, scale: 0.98 }}
+      transition={reduced ? { duration: 0 } : DRAWER_EASE}
+      className={`w-80 max-w-[calc(100vw-32px)] flex flex-col pointer-events-auto select-none rounded-[4px] border ${
         isMobile ? 'p-3' : 'p-3.5'
       }`}
       style={{
-        backgroundColor: 'var(--paper)',
-        borderColor: 'var(--border-hairline)',
-        boxShadow: 'none',
+        backgroundColor: 'var(--surface-solid)',
+        borderColor: 'var(--border-strong)',
+        boxShadow: 'var(--shadow-editorial)',
+        color: 'var(--ink-loud)',
       }}
     >
       {/* Header */}
-      <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-[var(--border-hairline)]">
+      <div
+        className="flex items-center justify-between pb-2.5 mb-2.5 border-b"
+        style={{ borderColor: 'var(--border)' }}
+      >
         <div>
-          <span className="text-[11px] font-bold font-mono tracking-[0.16em] uppercase text-[var(--ink)]">
-            MAP TELEMETRY LAYERS
+          <span
+            className="text-[12.5px] font-semibold font-display"
+            style={{ color: 'var(--ink-loud)' }}
+          >
+            Map telemetry layers
           </span>
-          <p className="text-[10px] text-[var(--text-secondary)] font-mono">
-            Control Tower Visualization Feed
+          <p className="text-[11px] font-ui m-0" style={{ color: 'var(--ink-muted)' }}>
+            Control Tower overlay feeds
           </p>
         </div>
         {onClose && (
           <button
+            type="button"
             onClick={onClose}
-            className="w-6 h-6 flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--ink)] hover:bg-[var(--paper-contrast)] transition-colors cursor-pointer"
+            className="w-6 h-6 flex items-center justify-center rounded-[4px] transition-colors cursor-pointer hover:bg-[var(--bg-subtle)]"
+            style={{ color: 'var(--ink-muted)' }}
             aria-label="Close layers"
           >
             <X className="w-3.5 h-3.5" />
@@ -209,49 +251,56 @@ function LayerPanel({
       </div>
 
       {/* Layer Groups */}
-      <div className="flex flex-col gap-3.5 max-h-[70vh] overflow-y-auto pr-1">
+      <div className="flex flex-col gap-3.5 max-h-[65vh] overflow-y-auto pr-0.5">
         {categories.map((category) => (
           <div key={category.title} className="flex flex-col gap-1.5">
-            <span className="text-[9px] font-mono tracking-[0.2em] font-semibold text-[var(--text-secondary)] uppercase">
-              {category.title}
+            <span
+              className="text-[10.5px] font-ui font-semibold"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              {category.title.charAt(0) + category.title.slice(1).toLowerCase()}
             </span>
 
             <div className="flex flex-col gap-1">
               {category.items.map((item) => {
-                const isActive = !!activeLayers[item.key];
+                const isActive = Boolean(activeLayers[item.key]);
                 const Icon = item.icon;
 
                 return (
                   <button
                     key={item.key}
                     type="button"
+                    role="switch"
+                    aria-checked={isActive}
                     onClick={() => toggle(item.key)}
-                    className="w-full flex items-center justify-between p-2 rounded-[2px] border text-left transition-colors cursor-pointer group"
+                    className="w-full flex items-center justify-between p-2 rounded-[4px] border text-left transition-colors cursor-pointer"
                     style={{
-                      backgroundColor: isActive ? 'rgba(37, 71, 200, 0.04)' : 'transparent',
-                      borderColor: isActive ? 'var(--cobalt)' : 'var(--border-hairline)',
+                      backgroundColor: isActive
+                        ? 'color-mix(in srgb, var(--accent-primary) 7%, var(--surface-solid))'
+                        : 'transparent',
+                      borderColor: isActive ? 'var(--accent-primary)' : 'var(--border)',
                     }}
                   >
                     <div className="flex items-center gap-2.5 min-w-0 pr-2">
-                      {Icon && (
-                        <Icon
-                          className="w-4 h-4 flex-shrink-0 transition-colors"
-                          style={{
-                            color: isActive ? 'var(--cobalt)' : 'var(--text-secondary)',
-                          }}
-                        />
-                      )}
+                      <Icon
+                        className="w-4 h-4 flex-shrink-0 transition-colors"
+                        style={{
+                          color: isActive ? 'var(--accent-primary)' : 'var(--ink-muted)',
+                        }}
+                      />
                       <div className="flex flex-col min-w-0">
                         <span
-                          className="text-[11px] font-semibold tracking-wide truncate"
+                          className="text-[11.5px] font-ui font-semibold tracking-tight truncate"
                           style={{
-                            fontFamily: 'var(--font-ui)',
-                            color: isActive ? 'var(--ink)' : 'var(--text-secondary)',
+                            color: isActive ? 'var(--ink-loud)' : 'var(--ink-muted)',
                           }}
                         >
                           {item.label}
                         </span>
-                        <span className="text-[9px] text-[var(--text-secondary)] font-mono truncate">
+                        <span
+                          className="text-[10.5px] font-ui truncate"
+                          style={{ color: 'var(--ink-muted)' }}
+                        >
                           {item.description}
                         </span>
                       </div>
@@ -260,17 +309,19 @@ function LayerPanel({
                     <div className="flex items-center gap-2 flex-shrink-0">
                       {item.count !== undefined && (
                         <span
-                          className="text-[9px] font-mono tabular-nums px-1.5 py-0.5 rounded-[2px] border"
+                          className="text-[9.5px] font-mono tabular-nums px-1.5 py-0.5 rounded-[3px] border"
                           style={{
-                            backgroundColor: isActive ? 'rgba(37, 71, 200, 0.08)' : 'var(--paper)',
-                            borderColor: isActive ? 'var(--cobalt)' : 'var(--border-hairline)',
-                            color: isActive ? 'var(--cobalt)' : 'var(--text-secondary)',
+                            backgroundColor: isActive
+                              ? 'color-mix(in srgb, var(--accent-primary) 12%, transparent)'
+                              : 'var(--bg-subtle)',
+                            borderColor: isActive ? 'var(--accent-primary)' : 'var(--border)',
+                            color: isActive ? 'var(--accent-primary)' : 'var(--ink-muted)',
                           }}
                         >
                           {item.count}
                         </span>
                       )}
-                      <ToggleSwitch active={isActive} />
+                      <ToggleSwitch active={isActive} reduced={reduced} />
                     </div>
                   </button>
                 );
@@ -281,23 +332,34 @@ function LayerPanel({
       </div>
 
       {/* Footer shortcut helper */}
-      <div className="mt-3 pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between text-[10px] font-mono text-[var(--text-secondary)]">
-        <span>Press <kbd className="px-1 py-0.2 rounded border border-[var(--border-hairline)] bg-[var(--paper)] text-[var(--ink)]">L</kbd> to toggle</span>
+      <div
+        className="mt-3 pt-2.5 border-t flex items-center justify-between text-[11px] font-ui"
+        style={{
+          borderColor: 'var(--border)',
+          color: 'var(--ink-muted)',
+        }}
+      >
+        <span>
+          Press{' '}
+          <kbd
+            className="px-1 py-0.5 rounded-[3px] border font-mono text-[10px]"
+            style={{
+              borderColor: 'var(--border)',
+              backgroundColor: 'var(--bg-subtle)',
+              color: 'var(--ink-loud)',
+            }}
+          >
+            L
+          </kbd>{' '}
+          to toggle
+        </span>
         <button
-          onClick={() => {
-            setActiveLayers({
-              maritime: true,
-              routes: true,
-              ports: true,
-              disruptions: true,
-              weather: false,
-              flights: false,
-              day_night: false,
-            });
-          }}
-          className="text-[9px] hover:text-[var(--cobalt)] underline cursor-pointer"
+          type="button"
+          onClick={() => setActiveLayers({ ...DEFAULT_ACTIVE_LAYERS })}
+          className="text-[11px] font-medium underline cursor-pointer hover:opacity-80"
+          style={{ color: 'var(--accent-primary)' }}
         >
-          RESET DEFAULT
+          Reset default
         </button>
       </div>
     </motion.div>

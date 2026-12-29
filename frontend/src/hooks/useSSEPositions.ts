@@ -6,52 +6,23 @@ import type { PositionReport, PositionOut } from '@/lib/nexafreight'
 import { useAuthStore } from '@/store/useAuthStore'
 
 export interface UseSSEPositionsOptions {
-  /**
-   * Direct backend URL (default: process.env.NEXT_PUBLIC_NEXA_API_URL or http://localhost:8000).
-   * Connecting directly bypasses Next.js rewrite buffering for SSE streams.
-   */
   apiUrl?: string
-  /**
-   * Optional manual override for JWT token. If omitted, retrieved from useAuthStore or storage.
-   */
   token?: string | null
-  /**
-   * Whether the stream should be active (default: true).
-   */
   enabled?: boolean
-  /**
-   * When false, updates are kept in positionsRef and delivered via onPositionsUpdate
-   * without triggering React state re-renders on every SSE coordinate tick.
-   */
   emitReactState?: boolean
-  /**
-   * Callback invoked immediately whenever positionsRef changes (snapshot, SSE batch, or prune).
-   */
   onPositionsUpdate?: (positions: Record<string, PositionReport>) => void
 }
 
 export interface UseSSEPositionsReturn {
-  /** Current positions keyed by asset_id (new reports overwrite previous reports) */
   positions: Record<string, PositionReport>
-  /** Live mutable ref of current positions (always up to date even when emitReactState=false) */
   positionsRef: React.MutableRefObject<Record<string, PositionReport>>
-  /** Array of current positions for convenient mapping */
   positionsList: PositionReport[]
-  /** Whether the EventSource connection is open and active */
   isConnected: boolean
-  /** Timestamp of the most recent position batch received */
   lastUpdate: Date | null
-  /** Last connection error encountered */
   error: Event | null
 }
 
-/**
- * Constructs the direct SSE endpoint URL with ticket parameter.
- * The URL carries ONLY the single-use ticket, NEVER the user JWT.
- */
 export function buildSSEUrl(apiUrl: string = BASE_URL, ticket?: string | null): string {
-  // Serverless optimization: direct-origin connection bypasses Vercel 15s function timeout cliff.
-  // In browser production, connect directly to Render backend if origin is known.
   let url: URL
   const hostname = typeof window !== 'undefined' ? (window.location?.hostname || '') : ''
   const isCloud = hostname !== 'localhost' && hostname !== '127.0.0.1' && hostname !== ''
@@ -76,9 +47,6 @@ export function buildSSEUrl(apiUrl: string = BASE_URL, ticket?: string | null): 
   return url.toString()
 }
 
-/**
- * Requests a short-lived, single-use ticket for the SSE stream endpoint.
- */
 export async function fetchStreamTicket(
   apiUrl: string = BASE_URL,
   token?: string | null
@@ -121,10 +89,6 @@ export async function fetchStreamTicket(
   return data.ticket
 }
 
-/**
- * Parses raw JSON string or object payload into normalized PositionReport records.
- * Overwrites existing records keyed by asset_id so memory stays bounded.
- */
 export function parsePositionPayload(
   raw: string | unknown,
   existingMap: Record<string, PositionReport> = {}
@@ -187,14 +151,6 @@ export function parsePositionPayload(
   return { updatedMap: hasChanges ? next : existingMap, hasChanges }
 }
 
-/**
- * React hook that connects to NexaFreight's live position SSE stream
- * (/api/map/positions/stream) using single-use tickets and maintains an up-to-date map of moving asset positions.
- */
-
-/**
- * Prunes positions older than maxAgeMinutes (default: 15 minutes) to prevent unbounded memory growth.
- */
 export function pruneStalePositions(
   positions: Record<string, PositionReport>,
   maxAgeMinutes: number = 15,
@@ -242,25 +198,25 @@ export function useSSEPositions(
   const esRef = useRef<EventSource | null>(null)
   const positionsRef = useRef<Record<string, PositionReport>>(positions)
   const emitReactStateRef = useRef(emitReactState)
-  emitReactStateRef.current = emitReactState
   const onPositionsUpdateRef = useRef(onPositionsUpdate)
-  onPositionsUpdateRef.current = onPositionsUpdate
 
   useEffect(() => {
-    // Only run on the client
+    emitReactStateRef.current = emitReactState
+    onPositionsUpdateRef.current = onPositionsUpdate
+  })
+
+  useEffect(() => {
     if (typeof window === 'undefined') return
 
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
     let isCancelled = false
 
-    // Clean up any previous EventSource instance
     if (esRef.current) {
       esRef.current.close()
       esRef.current = null
     }
 
     if (!enabled) {
-      setIsConnected(false)
       return
     }
 
@@ -278,7 +234,6 @@ export function useSSEPositions(
     const connect = async () => {
       if (isCancelled) return
 
-      // Immediate snapshot bootstrap so assets appear immediately on mount without waiting for SSE tick
       try {
         const snapUrl = apiUrl.startsWith('/')
           ? `${apiUrl.replace(/\/$/, '')}/map/positions/snapshot`
@@ -303,8 +258,6 @@ export function useSSEPositions(
         if (isCancelled) return
 
         const sseUrl = buildSSEUrl(apiUrl, ticket)
-        console.log('[useSSEPositions] Connecting EventSource with single-use ticket to:', sseUrl)
-
         const es = new EventSource(sseUrl)
         esRef.current = es
 
@@ -315,7 +268,6 @@ export function useSSEPositions(
           }
         }
 
-        // Handlers for POSITION_UPDATE, HEARTBEAT, and generic message events
         es.addEventListener('POSITION_UPDATE', (event: MessageEvent) => {
           processPayload(event.data)
         })
@@ -330,17 +282,14 @@ export function useSSEPositions(
         }
 
         es.onopen = () => {
-          console.log('[useSSEPositions] Connection established to', apiUrl)
           setIsConnected(true)
           setError(null)
         }
 
         es.onerror = (err) => {
-          console.warn('[useSSEPositions] Connection error, closing EventSource and refetching ticket:', err)
           setIsConnected(false)
           setError(err)
 
-          // Always close on error so reconnect obtains a fresh single-use ticket
           es.close()
           if (esRef.current === es) {
             esRef.current = null
@@ -354,7 +303,6 @@ export function useSSEPositions(
         }
       } catch (err: unknown) {
         if (isCancelled) return
-        console.warn('[useSSEPositions] Ticket fetch failed, retrying in 4s:', err)
         setIsConnected(false)
         setError(err instanceof Event ? err : new CustomEvent('error', { detail: err }))
         if (!isCancelled) {
@@ -367,15 +315,10 @@ export function useSSEPositions(
 
     connect()
 
-    // Periodic memory audit & stale position pruning (every 60s)
     const memoryAuditInterval = setInterval(() => {
       const { prunedMap, prunedCount } = pruneStalePositions(positionsRef.current, 15)
-      const activeCount = Object.keys(prunedMap).length
       if (prunedCount > 0) {
-        console.log(`[useSSEPositions] Pruned ${prunedCount} stale positions (> 15m), ${activeCount} remaining`)
         commitPositions(prunedMap, false)
-      } else {
-        console.log(`[useSSEPositions] Telemetry memory audit: ${activeCount} active assets tracked (memory bounded by asset_id keying)`)
       }
     }, 60000)
 
@@ -383,7 +326,6 @@ export function useSSEPositions(
       isCancelled = true
       if (reconnectTimer) clearTimeout(reconnectTimer)
       clearInterval(memoryAuditInterval)
-      console.log('[useSSEPositions] Closing connection to', apiUrl)
       if (esRef.current) {
         esRef.current.close()
         esRef.current = null
@@ -398,7 +340,7 @@ export function useSSEPositions(
     positions,
     positionsRef,
     positionsList,
-    isConnected,
+    isConnected: enabled && isConnected,
     lastUpdate,
     error,
   }

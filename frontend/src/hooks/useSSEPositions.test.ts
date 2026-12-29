@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { buildSSEUrl, fetchStreamTicket, parsePositionPayload, pruneStalePositions } from './useSSEPositions'
+import type { PositionReport } from '@/lib/nexafreight'
 
 describe('useSSEPositions helper functions', () => {
   beforeEach(() => {
@@ -140,7 +141,6 @@ describe('useSSEPositions helper functions', () => {
       const { updatedMap: firstMap } = parsePositionPayload(initialPayload, {})
       expect(firstMap['vessel-1'].lat).toBe(10.0)
 
-      // Subsequent update with moving coordinates
       const updatePayload = JSON.stringify([
         {
           asset_id: 'vessel-1',
@@ -157,7 +157,7 @@ describe('useSSEPositions helper functions', () => {
       expect(secondMap['vessel-1'].lon).toBe(20.6)
       expect(secondMap['vessel-1'].speed_knots).toBe(13.5)
     })
-  
+
     it('defaults missing provenance to SIMULATED, never REAL (item 14)', () => {
       const payload = JSON.stringify([
         {
@@ -174,16 +174,19 @@ describe('useSSEPositions helper functions', () => {
   describe('pruneStalePositions', () => {
     it('prunes positions older than maxAgeMinutes', () => {
       const now = Date.now()
-      const freshTime = new Date(now - 5 * 60 * 1000).toISOString() // 5m ago
-      const staleTime = new Date(now - 20 * 60 * 1000).toISOString() // 20m ago
+      const freshTime = new Date(now - 5 * 60 * 1000).toISOString()
+      const staleTime = new Date(now - 20 * 60 * 1000).toISOString()
 
-      const positions = {
+      const positions: Record<string, PositionReport> = {
         'asset-fresh': {
           asset_id: 'asset-fresh',
           asset_type: 'SEA',
           lat: 10,
           lon: 20,
+          speed_knots: null,
+          heading_deg: null,
           provenance: 'REAL',
+          source: 'AIS',
           timestamp: freshTime,
         },
         'asset-stale': {
@@ -191,10 +194,13 @@ describe('useSSEPositions helper functions', () => {
           asset_type: 'ROAD',
           lat: 30,
           lon: 40,
+          speed_knots: null,
+          heading_deg: null,
           provenance: 'SIMULATED',
+          source: 'SIM',
           timestamp: staleTime,
         },
-      } as any
+      }
 
       const { prunedMap, prunedCount } = pruneStalePositions(positions, 15, now)
       expect(prunedCount).toBe(1)

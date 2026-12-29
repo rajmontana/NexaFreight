@@ -142,7 +142,6 @@ describe('freightMarkerHtml', () => {
     for (const a of ['VESSEL', 'TRUCK', 'FLIGHT', 'TRAIN'] as const) {
       expect(freightMarkerHtml(a)).toContain(ASSET_PALETTE[a].fill)
     }
-    // the old neon palette is gone
     const all = (['VESSEL', 'TRUCK', 'FLIGHT', 'TRAIN'] as const).map((a) => freightMarkerHtml(a)).join('')
     expect(all).not.toContain('#00E676')
     expect(all).not.toContain('#a855f7')
