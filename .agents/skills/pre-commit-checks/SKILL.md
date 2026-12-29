@@ -49,6 +49,9 @@ npm run build
 1. **Dynamic Route Wildcard Escapes**: On Windows PowerShell, paths like `app/shipments/[id]/page.tsx` contain `[` and `]`, which PowerShell treats as character set wildcards. Always wrap paths in single quotes or use `-LiteralPath`.
 2. **Missing Export / SSR Safety**: Ensure client components accessing `window`, `localStorage`, or `navigator` carry `'use client'` at the top line.
 3. **Responsive Breakpoints**: Ensure floating overlays (like `CopilotQuickDock` or `OperatorInsightsStrip`) use responsive positioning (`bottom-4 left-1/2 -translate-x-1/2` or right dock) rather than fixed pixel margins that clip on smaller viewports.
+4. **`NEXA_BACKEND_URL` `next dev` vs `next start` Proxy Trap**: `next start` runs with `NODE_ENV=production` and defaults `/api/nexa/*` rewrites to `https://nexafreight-backend.onrender.com`, while `next dev --webpack` defaults to `http://127.0.0.1:8000` (overridden by `NEXA_BACKEND_URL` / `BACKEND_URL`). Always verify which backend target is active before diagnosing data anomalies.
+5. **Next.js 16 `proxy.ts` Convention**: Use `src/proxy.ts` exporting `proxy()` instead of deprecated `src/middleware.ts`, and exclude `geojson|json` in the static asset `matcher`.
+6. **Currency & Demurrage Clock Guardrails**: Never prefix raw `*_usd` values with `₹` in backend strings (e.g., `planner.py` emitted `Cost ₹{total_cost_usd}`, requiring defensive `formatRationaleInr` normalization in the frontend for historical rows). Always cap `now - eta` dwell/demurrage days at `actual_arrival` for `DELIVERED` shipments (and `0` for `CANCELLED`), and keep fallback config defaults (`fx.usd_inr`) aligned across endpoints (`shipments.py` vs `analytics.py`).
 
 ---
 
