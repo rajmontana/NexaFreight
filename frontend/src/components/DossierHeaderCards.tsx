@@ -1,35 +1,27 @@
 'use client';
 
 /**
- * DossierHeaderCards — the four-card strip at the top of a freight dossier.
+ * DossierHeaderCards — four-card strip at the top of a freight dossier:
+ *   LANE  ·  SLA  ·  EXPOSURE  ·  CO₂
  *
- *   LANE  ·  SLA  ·  EXPOSURE ₹  ·  CO₂
- *
- * Ported from the mock's dossier header, but fed from the real shipment
- * detail + /api/shipments/{id}/financials payloads instead of fixtures.
- *
- * Same discipline as the KPI band: a card with no backing figure prints an
- * em dash, never a zero. Money is converted from the backend's USD at the
- * pinned fx.usd_inr and the card says so on hover.
+ * Missing values print an em dash (—), never a silent zero.
+ * Exposure converts backend USD at the configured fx.usd_inr rate.
  */
 
 import React from 'react';
 import { formatCo2, formatInrCompact, usdInrRate } from '@/lib/format/inr';
-
-const MONO = "'IBM Plex Mono','JetBrains Mono',ui-monospace,monospace";
 
 export interface DossierCard {
   label: string;
   value: string;
   /** Small line beneath the value. */
   note?: string;
-  /** Draw the value in cobalt — reserved for the figure needing action. */
+  /** Highlight figure needing operator attention. */
   emphasis?: boolean;
-  /** Tooltip, used to disclose derivation (e.g. the FX rate). */
+  /** Tooltip disclosing derivation (e.g. FX rate). */
   title?: string;
 }
 
-/** Build the standard four cards from the real payload shapes. */
 export function buildDossierCards(input: {
   origin?: string | null;
   destination?: string | null;
@@ -91,65 +83,60 @@ export function buildDossierCards(input: {
     },
     {
       label: 'CO₂',
-      value: input.co2Kg === null || input.co2Kg === undefined ? '—' : formatCo2(input.co2Kg),
+      value:
+        input.co2Kg === null || input.co2Kg === undefined
+          ? '—'
+          : formatCo2(input.co2Kg),
       note: input.containers ? `${input.containers} container(s)` : 'GLEC basis',
     },
   ];
 }
 
-function Card({ card }: { card: DossierCard }) {
+function Card({ card, spacious }: { card: DossierCard; spacious: boolean }) {
   const dead = card.value === '—';
+  const prettyLabel =
+    card.label === 'CO₂'
+      ? 'CO₂ emissions'
+      : card.label === 'SLA'
+        ? 'SLA status'
+        : card.label.charAt(0) + card.label.slice(1).toLowerCase();
   return (
     <div
       data-dossier-card={card.label}
       title={card.title}
+      className={`min-w-0 rounded-[8px] border flex flex-col gap-1 transition-colors ${
+        spacious ? 'px-4 py-3' : 'px-3 py-2'
+      }`}
       style={{
-        flex: '1 1 0',
-        minWidth: 0,
-        padding: '7px 9px',
-        border: '1px solid var(--border-hairline)',
-        background: 'var(--paper)',
-        borderRadius: 2,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 2,
+        backgroundColor: 'var(--surface-solid)',
+        borderColor: card.emphasis && !dead ? 'var(--accent-primary)' : 'var(--border)',
+        boxShadow: spacious ? 'var(--shadow-editorial)' : undefined,
       }}
     >
       <span
-        style={{
-          fontFamily: MONO,
-          fontSize: 8.5,
-          letterSpacing: '0.14em',
-          color: '#5A5D66',
-        }}
+        className="font-ui text-[11px] font-medium"
+        style={{ color: 'var(--ink-muted)' }}
       >
-        {card.label}
+        {prettyLabel}
       </span>
       <span
+        className={`font-display font-semibold leading-tight tabular-nums tracking-tight truncate ${
+          spacious ? 'text-[20px]' : 'text-[15.5px]'
+        }`}
         style={{
-          fontFamily: MONO,
-          fontSize: 12,
-          fontWeight: 600,
-          lineHeight: 1.2,
-          color: dead ? '#9A9DA6' : card.emphasis ? 'var(--cobalt)' : 'var(--ink)',
-          fontVariantNumeric: 'tabular-nums',
-          whiteSpace: 'nowrap',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
+          color: dead
+            ? 'var(--ink-muted)'
+            : card.emphasis
+              ? 'var(--status-crimson)'
+              : 'var(--ink-loud)',
         }}
       >
         {card.value}
       </span>
       {card.note && (
         <span
-          style={{
-            fontFamily: MONO,
-            fontSize: 8.5,
-            color: '#5A5D66',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
+          className="font-ui text-[11px] truncate"
+          style={{ color: 'var(--ink-muted)' }}
         >
           {card.note}
         </span>
@@ -158,14 +145,24 @@ function Card({ card }: { card: DossierCard }) {
   );
 }
 
-export default function DossierHeaderCards({ cards }: { cards: DossierCard[] }) {
+export default function DossierHeaderCards({
+  cards,
+  columns = 2,
+}: {
+  cards: DossierCard[];
+  columns?: 2 | 4;
+}) {
   return (
     <div
       data-testid="dossier-header-cards"
-      style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}
+      className={
+        columns === 4
+          ? 'grid grid-cols-2 lg:grid-cols-4 gap-3'
+          : 'grid grid-cols-2 gap-2'
+      }
     >
       {cards.map((c) => (
-        <Card key={c.label} card={c} />
+        <Card key={c.label} card={c} spacious={columns === 4} />
       ))}
     </div>
   );

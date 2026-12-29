@@ -1,8 +1,11 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Bell, RefreshCw, X } from 'lucide-react';
 import { formatInr, usdToInr } from '@/lib/format/inr';
 import ProvenanceBadge from './ProvenanceBadge';
+import { AnimatedSheet } from '@/components/ui/animate';
+import { useAuthStore } from '@/store/useAuthStore';
 import {
   acknowledgeAlert,
   getAlerts,
@@ -10,23 +13,24 @@ import {
   type AlertSeverity,
   type AlertStatus,
 } from '@/lib/nexafreight';
+import type { AlertCenterProps } from '@/types/panels';
 
-export interface AlertCenterProps {
-  /** Poll interval in ms (default 30s). Set to 0 to disable polling. */
-  pollIntervalMs?: number;
-  /** Bump to force an immediate reload of the queue. */
-  refreshKey?: number;
-  /** Called when the user asks to open the alert's shipment inspector. */
-  onOpenInspector?: (shipmentId: string) => void;
-  /** Called when the user wants the scored reroute-option drawer for an alert. */
-  onOpenOptions?: (alertId: string) => void;
-  /** Rendering quality: LiveAlerts is reused for the feed strip. */
-  compact?: boolean;
-  /** Open the new-report drawer by default (used by demos). */
-  defaultOpen?: boolean;
-}
+export type { AlertCenterProps };
 
 const SEVERITY_ORDER: AlertSeverity[] = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
+
+function severityDotColor(severity: AlertSeverity): string {
+  switch (severity) {
+    case 'CRITICAL':
+      return 'var(--status-crimson)';
+    case 'HIGH':
+      return 'var(--accent-ochre)';
+    case 'MEDIUM':
+      return 'var(--status-citrine)';
+    default:
+      return 'var(--accent-primary)';
+  }
+}
 
 export default function AlertCenter({
   pollIntervalMs = 30_000,
@@ -36,6 +40,9 @@ export default function AlertCenter({
   compact = false,
   defaultOpen = false,
 }: AlertCenterProps) {
+  const { user } = useAuthStore();
+  const canMutate = user?.role === 'ADMIN' || user?.role === 'OPERATOR';
+
   const [open, setOpen] = useState(defaultOpen);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [loading, setLoading] = useState(true);
@@ -64,7 +71,9 @@ export default function AlertCenter({
       if (!mountedRef.current) return;
       setAlerts(data.alerts);
       setTotalCount(data.total ?? data.alerts.length);
-      setOpenTotalCount(data.open_count ?? data.alerts.filter((a) => a.status !== 'RESOLVED').length);
+      setOpenTotalCount(
+        data.open_count ?? data.alerts.filter((a) => a.status !== 'RESOLVED').length,
+      );
     } catch (err) {
       if (!mountedRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
@@ -75,24 +84,55 @@ export default function AlertCenter({
     }
   }, [severityFilter, statusFilter]);
 
-  // Initial load + filter changes + explicit refresh-key bumps
   useEffect(() => {
-    setLoading(true);
-    void load();
-  }, [load, refreshKey]);
+    const id = window.setTimeout(() => {
+      void load();
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [load, refreshKey, open]);
 
-  // Polling
+  useEffect(() => {
+    const handler = () => {
+      void load();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('nexafreight:auth_success', handler);
+      return () => window.removeEventListener('nexafreight:auth_success', handler);
+    }
+  }, [load]);
+
   useEffect(() => {
     if (!pollIntervalMs) return;
-    const t = setInterval(load, pollIntervalMs);
+    const t = setInterval(() => void load(), pollIntervalMs);
     return () => clearInterval(t);
   }, [load, pollIntervalMs]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (
+        document.querySelector('[data-escape-layer="shortcuts"]') ||
+        document.querySelector('[data-escape-layer="search"]') ||
+        document.querySelector('[data-escape-layer="reroute"]') ||
+        document.querySelector('[data-escape-layer="copilot"]')
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
+  }, [open]);
+
   const acknowledge = async (alertId: string) => {
+    if (!canMutate) return;
     setAckBusyId(alertId);
+    setError(null);
     try {
-      // Operator id is hardwired to 1 until SSO lands — backend stamps it.
-      await acknowledgeAlert(alertId, { user_id: 1 });
+      await acknowledgeAlert(alertId, { user_id: user?.id ?? 1 });
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -106,338 +146,323 @@ export default function AlertCenter({
     count: alerts.filter((a) => a.severity === sev && a.status !== 'RESOLVED').length,
   })).filter((c) => c.count > 0);
 
-  if (!open) {
-    const openCount = openTotalCount || alerts.filter((a) => a.status !== 'RESOLVED').length;
-    return (
-      <button
-        onClick={() => setOpen(true)}
-        aria-label="Open alert center"
-        style={{
-          position: 'absolute',
-          top: 60,
-          right: 12,
-          zIndex: 1060,
-          background: 'var(--paper)',
-          color: openCount > 0 ? 'var(--oxide-risk)' : 'var(--ink)',
-          border: '1px solid var(--border-hairline)',
-          borderRadius: 'var(--radius-sm)',
-          padding: '6px 10px',
-          fontSize: 12,
-          fontWeight: 700,
-          fontFamily: 'var(--font-ui)',
-          cursor: 'pointer',
-          boxShadow: 'none',
-        }}
-      >
-        Alerts {openCount > 0 ? `(${openCount})` : ''}
-      </button>
-    );
-  }
+  const openCount =
+    openTotalCount || alerts.filter((a) => a.status !== 'RESOLVED').length;
 
   return (
-    <section
-      aria-label="Alert center"
-      style={{
-        position: 'absolute',
-        top: 56,
-        right: 12,
-        bottom: 12,
-        width: compact ? 300 : 360,
-        zIndex: 1060,
-        background: 'var(--paper)',
-        border: '1px solid var(--border-hairline)',
-        borderRadius: 'var(--radius-sm)',
-        color: 'var(--ink)',
-        display: 'flex',
-        flexDirection: 'column',
-        boxShadow: 'none',
-        overflow: 'hidden',
-      }}
-    >
-      <header
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '8px 10px',
-          borderBottom: '1px solid var(--border-hairline)',
-          background: 'var(--paper)',
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <span style={{ fontSize: 12, fontWeight: 700, letterSpacing: 0.5, color: 'var(--ink)', fontFamily: 'var(--font-ui)' }}>
-            Alert Queue
-          </span>
-          <span style={{ fontSize: 10, color: 'var(--text-secondary)', fontFamily: 'var(--font-ui)' }}>
-            {(totalCount || alerts.length) > alerts.length
-              ? `${openTotalCount} open · ${alerts.length} of ${totalCount} shown`
-              : `${totalCount || alerts.length} total`}{' '}
-            · {counts.map((c) => `${c.sev} ${c.count}`).join(' · ')}
-          </span>
-        </div>
+    <>
+      {!open && (
         <button
-          onClick={() => setOpen(false)}
-          aria-label="Close alert center"
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-label="Open alert center"
+          className="absolute top-[60px] right-3 z-[1060] inline-flex items-center gap-2 px-3 py-1.5 rounded-[7px] border font-ui text-[12px] font-medium cursor-pointer transition-colors"
           style={{
-            background: 'transparent',
-            color: 'var(--text-secondary)',
-            border: 'none',
-            cursor: 'pointer',
-            fontSize: 16,
-            lineHeight: 1,
+            backgroundColor: 'var(--surface-solid)',
+            borderColor: openCount > 0 ? 'var(--status-crimson)' : 'var(--border)',
+            color: openCount > 0 ? 'var(--status-crimson)' : 'var(--ink-loud)',
+            boxShadow: 'var(--shadow-editorial)',
           }}
         >
-          ×
+          <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Alerts</span>
+          {openCount > 0 && (
+            <span
+              className="px-1.5 py-0.5 rounded-[999px] text-[10px] leading-none font-bold tabular-nums text-white"
+              style={{ backgroundColor: 'var(--status-crimson)' }}
+            >
+              {openCount}
+            </span>
+          )}
         </button>
-      </header>
-
-      <div style={{ display: 'flex', gap: 6, padding: '8px 10px', flexWrap: 'wrap' }}>
-        <select
-          value={severityFilter}
-          onChange={(e) => setSeverityFilter(e.target.value as AlertSeverity | 'ALL')}
-          aria-label="Filter by severity"
-          style={{
-            background: 'var(--paper)',
-            color: 'var(--ink)',
-            border: '1px solid var(--border-hairline)',
-            borderRadius: 'var(--radius-xs)',
-            padding: '3px 6px',
-            fontSize: 11,
-            fontFamily: 'var(--font-ui)',
-          }}
-        >
-          <option value="ALL">All severities</option>
-          {SEVERITY_ORDER.map((sev) => (
-            <option key={sev} value={sev}>
-              {sev}
-            </option>
-          ))}
-        </select>
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as AlertStatus | 'ALL')}
-          aria-label="Filter by status"
-          style={{
-            background: 'var(--paper)',
-            color: 'var(--ink)',
-            border: '1px solid var(--border-hairline)',
-            borderRadius: 'var(--radius-xs)',
-            padding: '3px 6px',
-            fontSize: 11,
-            fontFamily: 'var(--font-ui)',
-          }}
-        >
-          <option value="ALL">All statuses</option>
-          <option value="OPEN">OPEN</option>
-          <option value="ACKNOWLEDGED">ACKNOWLEDGED</option>
-          <option value="RESOLVED">RESOLVED</option>
-        </select>
-        <button
-          onClick={() => void load()}
-          style={{
-            background: 'var(--paper)',
-            color: 'var(--cobalt)',
-            border: '1px solid var(--cobalt)',
-            borderRadius: 'var(--radius-xs)',
-            padding: '3px 8px',
-            fontSize: 11,
-            fontFamily: 'var(--font-ui)',
-            fontWeight: 600,
-            cursor: 'pointer',
-            marginLeft: 'auto',
-            transition: 'border-color 0.15s, color 0.15s',
-          }}
-          onMouseEnter={(e) => {
-            (e.target as HTMLElement).style.borderColor = 'var(--cobalt-pressed)';
-            (e.target as HTMLElement).style.color = 'var(--cobalt-pressed)';
-          }}
-          onMouseLeave={(e) => {
-            (e.target as HTMLElement).style.borderColor = 'var(--cobalt)';
-            (e.target as HTMLElement).style.color = 'var(--cobalt)';
-          }}
-        >
-          Refresh
-        </button>
-      </div>
-
-      {error && (
-        <div
-          role="alert"
-          style={{
-            padding: '6px 10px',
-            fontSize: 11,
-            color: 'var(--oxide-risk)',
-            background: 'rgba(180, 69, 47, 0.08)',
-            fontFamily: 'var(--font-ui)',
-          }}
-        >
-          Failed to load alerts: {error}
-        </div>
-      )}
-      {loading && !error && (
-        <div style={{ padding: 10, fontSize: 12, color: 'var(--text-secondary)', fontFamily: 'var(--font-ui)' }}>Loading…</div>
-      )}
-      {!loading && error == null && alerts.length === 0 && (
-        <div style={{ padding: 10, fontSize: 12, color: 'var(--text-secondary)', fontFamily: 'var(--font-ui)' }}>
-          No alerts — the fleet is quiet.
-        </div>
       )}
 
-      <ul
-        style={{
-          listStyle: 'none',
-          margin: 0,
-          padding: 0,
-          overflowY: 'auto',
-          flex: 1,
-        }}
+      <AnimatedSheet
+        open={open}
+        onClose={() => setOpen(false)}
+        side="right"
+        widthClassName={compact ? 'w-[300px] max-w-[95vw]' : 'w-[360px] max-w-[95vw]'}
+        ariaLabel="Alert center"
+        zIndexClassName="z-[1065]"
       >
-        {alerts.map((alert) => (
-          <li
-            key={alert.id}
-            style={{
-              borderTop: '1px solid var(--border-hairline)',
-              padding: '8px 10px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 4,
-              backgroundColor: 'var(--paper)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span
+        <section
+          data-escape-layer="alerts"
+          aria-label="Alert center"
+          className="flex flex-col h-full overflow-hidden"
+          style={{ color: 'var(--ink-loud)' }}
+        >
+            {/* Header */}
+            <header
+              className="flex items-start justify-between gap-2 px-3.5 py-3 border-b flex-shrink-0"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="font-display text-[13px] font-semibold tracking-tight"
+                    style={{ color: 'var(--ink-loud)' }}
+                  >
+                    Alert Queue
+                  </span>
+                  {openCount > 0 && (
+                    <span
+                      className="px-1.5 py-0.5 rounded-[999px] font-mono text-[9.5px] font-semibold tabular-nums"
+                      style={{
+                        backgroundColor: 'var(--accent-rose-fill)',
+                        color: 'var(--status-crimson)',
+                        border: '1px solid var(--accent-rose-border)',
+                      }}
+                    >
+                      {openCount} open
+                    </span>
+                  )}
+                </div>
+                <span
+                  className="font-ui text-[11px] truncate tabular-nums"
+                  style={{ color: 'var(--ink-muted)' }}
+                >
+                  {(totalCount || alerts.length) > alerts.length
+                    ? `${openTotalCount} open · ${alerts.length} of ${totalCount} shown`
+                    : `${totalCount || alerts.length} total`}
+                  {counts.length > 0
+                    ? ` · ${counts.map((c) => `${c.sev.charAt(0) + c.sev.slice(1).toLowerCase()} ${c.count}`).join(' · ')}`
+                    : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                aria-label="Close alert center"
+                className="p-1 rounded-[4px] border border-transparent hover:border-[var(--border)] transition-colors cursor-pointer"
+                style={{ color: 'var(--ink-muted)' }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </header>
+
+            {/* Filter controls */}
+            <div
+              className="flex flex-wrap items-center gap-1.5 px-3 py-2 border-b flex-shrink-0"
+              style={{
+                backgroundColor: 'var(--surface-raised)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              <select
+                value={severityFilter}
+                onChange={(e) => setSeverityFilter(e.target.value as AlertSeverity | 'ALL')}
+                aria-label="Filter by severity"
+                className="rounded-[4px] border px-2 py-1 font-mono text-[10.5px] cursor-pointer focus:outline-none"
                 style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  padding: '1px 6px',
-                  borderRadius: 'var(--radius-xs)',
-                  border: '1px solid var(--border-hairline)',
-                  background: 'var(--paper)',
-                  color:
-                    alert.severity === 'CRITICAL'
-                      ? 'var(--oxide-risk)'
-                      : alert.severity === 'HIGH'
-                        ? '#8B3D28'
-                        : 'var(--text-secondary)',
-                  fontFamily: 'var(--font-ui)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.06em',
+                  backgroundColor: 'var(--surface-solid)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--ink-loud)',
                 }}
               >
-                {alert.severity}
-              </span>
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', fontFamily: 'var(--font-ui)' }}>{alert.status}</span>
-              <span
+                <option value="ALL">All severities</option>
+                {SEVERITY_ORDER.map((sev) => (
+                  <option key={sev} value={sev}>
+                    {sev}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as AlertStatus | 'ALL')}
+                aria-label="Filter by status"
+                className="rounded-[4px] border px-2 py-1 font-mono text-[10.5px] cursor-pointer focus:outline-none"
                 style={{
-                  fontSize: 12,
-                  fontWeight: 700,
-                  marginLeft: 'auto',
-                  color: 'var(--ink)',
-                  fontFamily: 'var(--font-mono)',
-                  fontVariantNumeric: 'tabular-nums',
+                  backgroundColor: 'var(--surface-solid)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--ink-loud)',
                 }}
               >
-                {formatInr(usdToInr(alert.financial_exposure))}
-              </span>
+                <option value="ALL">All statuses</option>
+                <option value="OPEN">OPEN</option>
+                <option value="ACKNOWLEDGED">ACKNOWLEDGED</option>
+                <option value="RESOLVED">RESOLVED</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={() => void load()}
+                aria-label="Refresh alerts"
+                className="ml-auto inline-flex items-center gap-1 rounded-[6px] border px-2.5 py-1 font-ui text-[11.5px] font-medium cursor-pointer transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+                style={{
+                  backgroundColor: 'var(--surface-solid)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--accent-primary)',
+                }}
+              >
+                <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                <span>Refresh</span>
+              </button>
             </div>
-            {alert.disruption_type && (
-              <div style={{ fontSize: 11, color: 'var(--ink)', fontFamily: 'var(--font-ui)' }}>
-                {alert.disruption_type.replaceAll('_', ' ')}
+
+            {/* Role notice for viewers */}
+            {!canMutate && (
+              <div
+                className="px-3 py-1.5 border-b font-ui text-[11px]"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--ink-muted)',
+                }}
+              >
+                Read-only view — Operator or Admin role required to acknowledge or reroute.
               </div>
             )}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
-              <ProvenanceBadge provenance={alert.provenance} size="xs" />
-              <div style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
-                {onOpenInspector && (
-                  <button
-                    onClick={() => onOpenInspector(alert.shipment_id)}
-                    style={{
-                      background: 'transparent',
-                      color: 'var(--ink)',
-                      border: '1px solid var(--border-hairline)',
-                      borderRadius: 'var(--radius-xs)',
-                      padding: '2px 6px',
-                      fontSize: 10,
-                      cursor: 'pointer',
-                      fontFamily: 'var(--font-ui)',
-                      fontWeight: 600,
-                      transition: 'border-color 0.15s, color 0.15s',
-                    }}
-                    onMouseEnter={(e) => {
-                      (e.target as HTMLElement).style.borderColor = 'var(--cobalt)';
-                      (e.target as HTMLElement).style.color = 'var(--cobalt)';
-                    }}
-                    onMouseLeave={(e) => {
-                      (e.target as HTMLElement).style.borderColor = 'var(--border-hairline)';
-                      (e.target as HTMLElement).style.color = 'var(--ink)';
-                    }}
-                  >
-                    Inspect
-                  </button>
-                )}
-                {onOpenOptions && (
-                  <button
-                    onClick={() => onOpenOptions(alert.id)}
-                    style={{
-                      background: 'transparent',
-                      color: 'var(--ink)',
-                      border: '1px solid var(--border-hairline)',
-                      borderRadius: 'var(--radius-xs)',
-                      padding: '2px 6px',
-                      fontSize: 10,
-                      cursor: 'pointer',
-                      fontFamily: 'var(--font-ui)',
-                      fontWeight: 600,
-                      transition: 'border-color 0.15s, color 0.15s',
-                    }}
-                    onMouseEnter={(e) => {
-                      (e.target as HTMLElement).style.borderColor = 'var(--moss-positive)';
-                      (e.target as HTMLElement).style.color = 'var(--moss-positive)';
-                    }}
-                    onMouseLeave={(e) => {
-                      (e.target as HTMLElement).style.borderColor = 'var(--border-hairline)';
-                      (e.target as HTMLElement).style.color = 'var(--ink)';
-                    }}
-                  >
-                    Options
-                  </button>
-                )}
-                {alert.status === 'OPEN' && (
-                  <button
-                    onClick={() => void acknowledge(alert.id)}
-                    disabled={ackBusyId === alert.id}
-                    style={{
-                      background: 'transparent',
-                      color: 'var(--ink)',
-                      border: '1px solid var(--border-hairline)',
-                      borderRadius: 'var(--radius-xs)',
-                      padding: '2px 6px',
-                      fontSize: 10,
-                      cursor: ackBusyId === alert.id ? 'wait' : 'pointer',
-                      opacity: ackBusyId === alert.id ? 0.5 : 1,
-                      fontFamily: 'var(--font-ui)',
-                      fontWeight: 600,
-                      transition: 'border-color 0.15s, color 0.15s',
-                    }}
-                    onMouseEnter={(e) => {
-                      if (ackBusyId !== alert.id) {
-                        (e.target as HTMLElement).style.borderColor = 'var(--cobalt)';
-                        (e.target as HTMLElement).style.color = 'var(--cobalt)';
-                      }
-                    }}
-                    onMouseLeave={(e) => {
-                      (e.target as HTMLElement).style.borderColor = 'var(--border-hairline)';
-                      (e.target as HTMLElement).style.color = 'var(--ink)';
-                    }}
-                  >
-                    {ackBusyId === alert.id ? 'Ack…' : 'Ack'}
-                  </button>
-                )}
+
+            {/* Status banners */}
+            {error && (
+              <div
+                role="alert"
+                className="px-3 py-2 border-b font-ui text-[11.5px]"
+                style={{
+                  borderColor: 'var(--border)',
+                  color: 'var(--status-crimson)',
+                  backgroundColor: 'var(--accent-rose-fill)',
+                }}
+              >
+                Failed to load alerts: {error}
               </div>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </section>
+            )}
+
+            {loading && !error && (
+              <div
+                className="px-3.5 py-6 text-center font-ui text-[12px]"
+                style={{ color: 'var(--ink-muted)' }}
+              >
+                Loading queue…
+              </div>
+            )}
+
+            {!loading && error == null && alerts.length === 0 && (
+              <div
+                className="px-3.5 py-8 text-center font-ui text-[12px]"
+                style={{ color: 'var(--ink-muted)' }}
+              >
+                No alerts — the fleet is quiet.
+              </div>
+            )}
+
+            {/* Unboxed hairline alert list */}
+            <ul className="list-none m-0 p-0 overflow-y-auto flex-1">
+              {alerts.map((alert) => {
+                const dotColor = severityDotColor(alert.severity);
+                return (
+                  <li
+                    key={alert.id}
+                    className="px-3.5 py-3 border-b flex flex-col gap-1.5 transition-colors hover:bg-[var(--surface-raised)]"
+                    style={{ borderColor: 'var(--border)' }}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="w-2 h-2 rounded-full flex-shrink-0"
+                        style={{ backgroundColor: dotColor }}
+                        aria-hidden="true"
+                      />
+                      <span
+                        className="font-ui text-[11px] font-semibold"
+                        style={{ color: dotColor }}
+                      >
+                        {alert.severity.charAt(0) + alert.severity.slice(1).toLowerCase()}
+                      </span>
+                      <span
+                        className="font-ui text-[10.5px]"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
+                        {alert.status.charAt(0) + alert.status.slice(1).toLowerCase()}
+                      </span>
+                      <span
+                        className="ml-auto font-display text-[13px] font-semibold tabular-nums"
+                        style={{ color: 'var(--ink-loud)' }}
+                      >
+                        {formatInr(usdToInr(alert.financial_exposure))}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="font-ui text-[12px] font-medium truncate"
+                        style={{ color: 'var(--ink-body)' }}
+                      >
+                        {alert.disruption_type
+                          ? alert.disruption_type.replaceAll('_', ' ')
+                          : 'DISRUPTION'}
+                      </span>
+                      <span
+                        className="font-mono text-[10px] tabular-nums flex-shrink-0"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
+                        {String(alert.shipment_id).slice(0, 8).toUpperCase()}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 mt-1">
+                      <ProvenanceBadge provenance={alert.provenance} size="xs" />
+
+                      <div className="ml-auto flex items-center gap-1">
+                        {onOpenInspector && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenInspector(alert.shipment_id)}
+                            className="px-2 py-0.5 rounded-[4px] border font-ui text-[11px] font-medium cursor-pointer transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+                            style={{
+                              backgroundColor: 'transparent',
+                              borderColor: 'var(--border)',
+                              color: 'var(--ink-loud)',
+                            }}
+                          >
+                            Inspect
+                          </button>
+                        )}
+                        {onOpenOptions && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenOptions(alert.id)}
+                            className="px-2 py-0.5 rounded-[4px] border font-ui text-[11px] font-medium cursor-pointer transition-colors hover:border-[var(--status-jade)] hover:text-[var(--status-jade)]"
+                            style={{
+                              backgroundColor: 'transparent',
+                              borderColor: 'var(--border)',
+                              color: 'var(--ink-loud)',
+                            }}
+                          >
+                            Options
+                          </button>
+                        )}
+                        {alert.status === 'OPEN' && (
+                          <button
+                            type="button"
+                            onClick={() => void acknowledge(alert.id)}
+                            disabled={!canMutate || ackBusyId === alert.id}
+                            title={
+                              !canMutate
+                                ? 'Operator/Admin role required to acknowledge alerts'
+                                : 'Acknowledge alert'
+                            }
+                            className="px-2 py-0.5 rounded-[4px] border font-ui text-[11px] font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+                            style={{
+                              backgroundColor: 'transparent',
+                              borderColor: 'var(--border)',
+                              color: 'var(--ink-loud)',
+                            }}
+                          >
+                            {ackBusyId === alert.id ? 'Ack…' : 'Ack'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+        </section>
+      </AnimatedSheet>
+    </>
   );
 }

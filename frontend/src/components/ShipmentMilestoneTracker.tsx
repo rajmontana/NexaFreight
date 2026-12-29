@@ -63,119 +63,156 @@ function ShipmentMilestoneTracker({
 }: ShipmentMilestoneTrackerProps) {
   if (!legs || legs.length === 0) {
     return (
-      <div className="p-3 rounded-[2px] border border-[var(--border-hairline)] bg-[var(--paper)] text-xs text-[var(--text-secondary)] font-mono">
+      <div
+        className="p-3 rounded-[6px] border text-[12px] font-ui"
+        style={{
+          borderColor: 'var(--border)',
+          backgroundColor: 'var(--surface-solid)',
+          color: 'var(--ink-muted)',
+        }}
+      >
         No multimodal transit legs registered for this shipment.
       </div>
     );
   }
 
+  const isShipmentDelivered = String(status || '').toUpperCase() === 'DELIVERED';
   const hasCriticalAlert = alerts.some(
     (a) => a.severity === 'CRITICAL' || a.severity === 'HIGH'
   );
 
   return (
     <div className="flex flex-col gap-2.5">
-      {/* Title & Overall Corridor Bar */}
+      {/* Header */}
       <div className="flex items-center justify-between">
-        <span className="text-[10px] font-mono font-bold tracking-[0.16em] uppercase text-[var(--text-secondary)]">
-          TRANSIT MILESTONES ({legs.length} LEGS)
+        <span
+          className="text-[13px] font-display font-semibold"
+          style={{ color: 'var(--ink-loud)' }}
+        >
+          Transit milestones ({legs.length})
         </span>
         <span
-          className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-[2px] border"
+          className="text-[10.5px] font-ui font-medium px-2 py-0.5 rounded-full border"
           style={{
-            backgroundColor: hasCriticalAlert
-              ? 'rgba(180, 69, 47, 0.1)'
-              : 'rgba(37, 71, 200, 0.08)',
-            borderColor: hasCriticalAlert ? 'var(--oxide-risk)' : 'var(--cobalt)',
-            color: hasCriticalAlert ? 'var(--oxide-risk)' : 'var(--cobalt)',
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: hasCriticalAlert
+              ? 'var(--status-crimson)'
+              : isShipmentDelivered
+                ? 'var(--status-jade)'
+                : 'var(--accent-primary)',
+            color: hasCriticalAlert
+              ? 'var(--status-crimson)'
+              : isShipmentDelivered
+                ? 'var(--status-jade)'
+                : 'var(--accent-primary)',
           }}
         >
-          {status || 'IN-TRANSIT'}
+          {String(status || 'In transit').replaceAll('_', ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase())}
         </span>
       </div>
 
-      {/* Disruption Alert Warning (if applicable) */}
+      {/* Critical / Disruption Alert Banner */}
       {alerts.length > 0 && (
         <div
-          className="p-2 rounded-[2px] border flex items-start gap-2"
+          className="p-2.5 rounded-[4px] border flex items-start gap-2"
           style={{
-            backgroundColor: 'rgba(180, 69, 47, 0.06)',
-            borderColor: 'var(--oxide-risk)',
+            backgroundColor: 'color-mix(in srgb, var(--status-crimson) 8%, transparent)',
+            borderColor: 'var(--status-crimson)',
           }}
         >
-          <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5 text-[var(--oxide-risk)]" />
-          <div className="flex flex-col text-[11px] leading-tight">
-            <span className="font-bold text-[var(--oxide-risk)] font-mono">
-              {alerts[0].disruption_type || 'DISRUPTION DETECTED'}
+          <AlertTriangle
+            className="w-3.5 h-3.5 shrink-0 mt-0.5"
+            style={{ color: 'var(--status-crimson)' }}
+          />
+          <div className="flex flex-col text-[11.5px] font-ui leading-tight min-w-0">
+            <span
+              className="font-semibold"
+              style={{ color: 'var(--status-crimson)' }}
+            >
+              {(alerts[0].disruption_type || 'Disruption detected').replaceAll('_', ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase())}
             </span>
-            <span className="text-[10px] text-[var(--text-secondary)] font-mono mt-0.5 tabular-nums">
-              Financial Exposure: {formatInr(usdToInr(alerts[0].financial_exposure || 0))} · Active security / bottleneck alert
+            <span
+              className="text-[11px] mt-0.5 tabular-nums"
+              style={{ color: 'var(--ink-body)' }}
+            >
+              Financial exposure: {formatInr(usdToInr(alerts[0].financial_exposure || 0))} · Active
+              security / bottleneck alert
             </span>
           </div>
         </div>
       )}
 
-      {/* Project44-style Connected Milestone Sequence */}
-      <div className="relative pl-3 border-l-2 border-[var(--border-hairline)] flex flex-col gap-3 py-1 my-1">
+      {/* Connected Vertical Leg Stepper */}
+      <div
+        className="relative pl-3.5 border-l-2 flex flex-col gap-3 py-1 my-0.5"
+        style={{ borderColor: 'var(--border)' }}
+      >
         {legs.map((leg, idx) => {
           const ModeIcon = getModeIcon(leg.mode);
-          const isCompleted = leg.status === 'COMPLETED';
-          const isCurrent = leg.status === 'IN_PROGRESS' || (leg.status as string) === 'IN_TRANSIT' || (!leg.status && idx === 0);
-          const legAlert = alerts.length > 0 && (isCurrent || idx === 0);
+          const isCompleted = isShipmentDelivered || leg.status === 'COMPLETED';
+          const isCurrent =
+            !isCompleted &&
+            (leg.status === 'IN_PROGRESS' ||
+              (leg.status as string) === 'IN_TRANSIT' ||
+              (!leg.status && idx === 0));
+          const legAlert = alerts.length > 0 && !isCompleted && (isCurrent || idx === 0);
 
           return (
-            <div key={String(leg.id || idx)} className="relative flex flex-col gap-1.5 group">
+            <div key={String(leg.id || idx)} className="relative flex flex-col gap-1.5">
               {/* Stepper node circle */}
               <div
-                className="absolute -left-[19px] top-1 w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center transition-colors"
+                className="absolute -left-[22px] top-2 w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center"
                 style={{
                   backgroundColor: isCompleted
-                    ? 'var(--moss-positive)'
+                    ? 'var(--status-jade)'
                     : isCurrent
-                    ? 'var(--cobalt)'
-                    : 'var(--paper)',
+                      ? 'var(--accent-primary)'
+                      : 'var(--surface-solid)',
                   borderColor: isCompleted
-                    ? 'var(--moss-positive)'
+                    ? 'var(--status-jade)'
                     : isCurrent
-                    ? 'var(--cobalt)'
-                    : 'var(--border-hairline)',
+                      ? 'var(--accent-primary)'
+                      : 'var(--border-strong)',
                 }}
               >
-                {isCompleted && (
-                  <CheckCircle2 className="w-2.5 h-2.5 text-white" />
-                )}
+                {isCompleted && <CheckCircle2 className="w-2.5 h-2.5 text-white" />}
                 {isCurrent && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-white" />
                 )}
               </div>
 
               {/* Leg Card */}
               <div
-                className="p-2.5 rounded-[2px] border transition-colors"
+                className="p-2.5 rounded-[4px] border transition-colors"
                 style={{
-                  backgroundColor: isCurrent ? 'rgba(37, 71, 200, 0.03)' : 'var(--paper)',
-                  borderColor: isCurrent
-                    ? 'var(--cobalt)'
-                    : legAlert
-                    ? 'var(--oxide-risk)'
-                    : 'var(--border-hairline)',
+                  backgroundColor: isCurrent
+                    ? 'color-mix(in srgb, var(--accent-primary) 5%, var(--surface-solid))'
+                    : 'var(--surface-solid)',
+                  borderColor: legAlert
+                    ? 'var(--status-crimson)'
+                    : isCurrent
+                      ? 'var(--accent-primary)'
+                      : 'var(--border)',
                 }}
               >
                 {/* Leg Header */}
-                <div className="flex items-center justify-between mb-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
                   <div className="flex items-center gap-1.5">
                     <span
-                      className="p-1 rounded-[2px] border"
+                      className="p-1 rounded-[3px] border"
                       style={{
-                        backgroundColor: 'var(--paper-contrast)',
-                        borderColor: 'var(--border-hairline)',
-                        color: 'var(--ink)',
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--ink-loud)',
                       }}
                     >
-                      <ModeIcon className="w-3.5 h-3.5 flex-shrink-0" />
+                      <ModeIcon className="w-3.5 h-3.5 shrink-0" />
                     </span>
-                    <span className="text-[11px] font-bold font-mono tracking-wider text-[var(--ink)]">
-                      LEG {idx + 1}: {leg.mode}
+                    <span
+                      className="text-[12px] font-semibold font-display"
+                      style={{ color: 'var(--ink-loud)' }}
+                    >
+                      Leg {idx + 1}: {String(leg.mode || '').charAt(0) + String(leg.mode || '').slice(1).toLowerCase()}
                     </span>
                   </div>
 
@@ -184,61 +221,82 @@ function ShipmentMilestoneTracker({
                       <ProvenanceBadge provenance={leg.provenance} size="xs" />
                     )}
                     <span
-                      className="text-[9px] font-mono uppercase px-1 py-0.2 rounded"
+                      className="text-[10.5px] font-ui font-medium"
                       style={{
                         color: isCompleted
-                          ? 'var(--moss-positive)'
+                          ? 'var(--status-jade)'
                           : isCurrent
-                          ? 'var(--cobalt)'
-                          : 'var(--text-secondary)',
+                            ? 'var(--accent-primary)'
+                            : 'var(--ink-muted)',
                       }}
                     >
-                      {leg.status || (isCurrent ? 'IN-TRANSIT' : 'SCHEDULED')}
+                      {String(leg.status || (isCurrent ? 'In transit' : 'Scheduled')).replaceAll('_', ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase())}
                     </span>
                   </div>
                 </div>
 
                 {/* Origin -> Destination UN/LOCODE */}
-                <div className="flex items-center gap-2 text-[12px] font-bold font-mono text-[var(--ink)] mb-1">
+                <div
+                  className="flex flex-wrap items-center gap-2 text-[12px] font-semibold font-mono mb-1"
+                  style={{ color: 'var(--ink-loud)' }}
+                >
                   <span>{leg.origin || origin || 'ORIGIN'}</span>
-                  <ArrowRight className="w-3 h-3 text-[var(--text-secondary)]" />
+                  <ArrowRight className="w-3 h-3" style={{ color: 'var(--ink-muted)' }} />
                   <span>{leg.destination || destination || 'DEST'}</span>
                   {leg.vessel && (
-                    <span className="text-[10px] font-normal text-[var(--text-secondary)] ml-auto truncate max-w-[120px]">
-                      {leg.vessel.name || `MMSI: ${leg.vessel.mmsi}`}
+                    <span
+                      className="text-[11px] font-ui font-normal ml-auto truncate max-w-[140px]"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
+                      {leg.vessel.name || `MMSI ${leg.vessel.mmsi}`}
                     </span>
                   )}
                   {leg.flight_number && (
-                    <span className="text-[10px] font-normal text-[var(--text-secondary)] ml-auto">
-                      FLIGHT {leg.flight_number}
+                    <span
+                      className="text-[11px] font-ui font-normal ml-auto"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
+                      Flight {leg.flight_number}
                     </span>
                   )}
                 </div>
 
-                {/* Timeline and Distance */}
-                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[var(--border-hairline)] text-[10px] font-mono text-[var(--text-secondary)]">
+                {/* DEP / ARR */}
+                <div
+                  className="grid grid-cols-2 gap-2 pt-1.5 border-t text-[11px] font-ui"
+                  style={{
+                    borderColor: 'var(--border)',
+                    color: 'var(--ink-muted)',
+                  }}
+                >
                   <div>
-                    <span className="opacity-70">DEP: </span>
-                    <span className="text-[var(--ink)] tabular-nums">
+                    <span>Dep </span>
+                    <span className="tabular-nums font-medium" style={{ color: 'var(--ink-loud)' }}>
                       {formatLegDate(leg.actual_departure || leg.planned_departure)}
                     </span>
                   </div>
                   <div className="text-right">
-                    <span className="opacity-70">ARR: </span>
-                    <span className="text-[var(--ink)] tabular-nums">
+                    <span>Arr </span>
+                    <span className="tabular-nums font-medium" style={{ color: 'var(--ink-loud)' }}>
                       {formatLegDate(leg.actual_arrival || leg.planned_arrival)}
                     </span>
                   </div>
                 </div>
 
-                {/* Auxiliary Telemetry (Distance & CO2) */}
+                {/* DIST km & CO2 kg */}
                 {(leg.distance_km != null || leg.co2_kg != null) && (
-                  <div className="flex items-center justify-between text-[9px] font-mono text-[var(--text-secondary)] mt-1 pt-1 border-t border-[var(--border-hairline)]">
+                  <div
+                    className="flex items-center justify-between text-[11px] font-ui mt-1 pt-1 border-t tabular-nums"
+                    style={{
+                      borderColor: 'var(--border)',
+                      color: 'var(--ink-muted)',
+                    }}
+                  >
                     {leg.distance_km != null && (
-                      <span>DIST: {Number(leg.distance_km).toLocaleString()} km</span>
+                      <span>Distance {Number(leg.distance_km).toLocaleString()} km</span>
                     )}
                     {leg.co2_kg != null && (
-                      <span>CO2: {Number(leg.co2_kg).toLocaleString()} kg</span>
+                      <span>CO₂ {Number(leg.co2_kg).toLocaleString()} kg</span>
                     )}
                   </div>
                 )}

@@ -1,41 +1,31 @@
 'use client';
 
-/**
- * CHARTROOM AlertFeed — NAVTOWER incident board for /alerts.
- * Reference: user's NAVTOWER // CTL-884 mockup + DESIGN.md (Swiss logistics
- * telemetry). Structure/density from the mockup; every number from real
- * endpoints (getAlerts + getShipments join); fonts/laws stay Archivo/Plex.
- * Timeline spine · severity dots · boxed [TAG] rows · 3-col telemetry chips ·
- * stacked actions (EVALUATE / ACKNOWLEDGE / VIEW TELEMETRY LOG).
- * Honest degradation: LoadingGlobe → error + RETRY → ALL LANES QUIET.
- */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { RefreshCw, Search, X } from 'lucide-react';
 import { acknowledgeAlert, getAlerts, getShipments } from '@/lib/nexafreight/client';
 import type { Alert, ShipmentListItem } from '@/lib/nexafreight/types';
 import { formatInrCompact, usdToInr } from '@/lib/format/inr';
-import LoadingGlobe from '@/components/art/LoadingGlobe';
+import LoadingGlobe from '@/components/LoadingGlobe';
 import { ProvenanceChip } from '@/components/ProvenanceBadge';
-
-// Chartroom functional print-ink semantics — exception tags ONLY.
-const RED = 'var(--oxide-risk)';
-const AMBER = 'var(--amber-warning)';
-const GREEN = 'var(--moss-positive)';
-const COBALT = 'var(--cobalt)';
-const INK = 'var(--ink)';
-const HAIR = 'var(--border-hairline)';
-const HAIR2 = 'var(--paper-contrast)';
-const MUTED = 'var(--text-secondary)';
-const GHOST = 'var(--text-secondary)';
+import {
+  DraftingButton,
+  SlidingNumber,
+  SlidingTabPill,
+} from '@/components/ui/animate';
+import { useAuthStore } from '@/store/useAuthStore';
 
 /** Never hang forever on a stalled/cold backend — 12s honest timeout. */
 function withTimeout<T>(p: Promise<T>, ms = 12000): Promise<T> {
   return Promise.race([
     p,
-    new Promise<T>((_, rej) => setTimeout(() => rej(new Error('TIMEOUT — backend unreachable')), ms)),
+    new Promise<T>((_, rej) =>
+      setTimeout(() => rej(new Error('TIMEOUT — backend unreachable')), ms),
+    ),
   ]);
 }
 
 type SevBucket = 'CRITICAL' | 'WARNING' | 'INFO';
+type ModeFilter = 'ALL' | 'OCEAN' | 'AIR' | 'ROAD' | 'RAIL';
 
 function bucketOf(sev: string): SevBucket {
   const s = sev.toUpperCase();
@@ -44,7 +34,11 @@ function bucketOf(sev: string): SevBucket {
   return 'INFO';
 }
 
-const BUCKET_COLOR: Record<SevBucket, string> = { CRITICAL: RED, WARNING: AMBER, INFO: COBALT };
+const BUCKET_COLOR: Record<SevBucket, string> = {
+  CRITICAL: 'var(--status-crimson)',
+  WARNING: 'var(--accent-ochre)',
+  INFO: 'var(--accent-primary)',
+};
 
 function utcClock(d: string | null | undefined): string {
   if (!d) return '—:—:—';
@@ -54,13 +48,13 @@ function utcClock(d: string | null | undefined): string {
 }
 
 function ageOf(d: string | null | undefined, now: number): string {
-  if (!d) return 'AGE —';
+  if (!d) return '—';
   const t = new Date(d).getTime();
-  if (Number.isNaN(t)) return 'AGE —';
+  if (Number.isNaN(t)) return '—';
   const mins = Math.max(0, Math.floor((now - t) / 60000));
-  if (mins < 60) return `AGE ${mins}M`;
+  if (mins < 60) return `${mins}M`;
   const h = Math.floor(mins / 60);
-  return `AGE ${h}H ${mins % 60}M`;
+  return `${h}H ${mins % 60}M`;
 }
 
 function prettyType(t: string | null | undefined): string {
@@ -68,20 +62,22 @@ function prettyType(t: string | null | undefined): string {
   return String(t).replace(/_/g, ' ');
 }
 
-function Tag({ color, children, filled }: { color: string; children: React.ReactNode; filled?: boolean }) {
+function Tag({
+  color,
+  children,
+  tinted,
+}: {
+  color: string;
+  children: React.ReactNode;
+  tinted?: boolean;
+}) {
   return (
     <span
+      className="inline-flex items-center px-2 py-0.5 rounded-full font-ui text-[10.5px] font-medium whitespace-nowrap border"
       style={{
-        fontFamily: 'var(--font-mono)',
-        fontSize: 10,
-        fontWeight: 700,
-        letterSpacing: '0.06em',
         color,
-        background: filled ? `${color}1A` : 'transparent',
-        border: `1px solid ${color}`,
-        borderRadius: 0,
-        padding: '2px 6px',
-        whiteSpace: 'nowrap',
+        borderColor: tinted ? `color-mix(in srgb, ${color} 40%, transparent)` : 'var(--border)',
+        backgroundColor: tinted ? `color-mix(in srgb, ${color} 10%, transparent)` : 'transparent',
       }}
     >
       {children}
@@ -89,83 +85,78 @@ function Tag({ color, children, filled }: { color: string; children: React.React
   );
 }
 
-function NeutralTag({ children }: { children: React.ReactNode }) {
+function TelemetryCell({
+  label,
+  value,
+  color,
+}: {
+  label: string;
+  value: string;
+  color?: string;
+}) {
   return (
-    <span
+    <div
+      className="rounded-[3px] border px-2.5 py-1.5"
       style={{
-        fontFamily: 'var(--font-mono)',
-        fontSize: 10,
-        fontWeight: 500,
-        letterSpacing: '0.04em',
-        color: INK,
-        background: 'var(--bg-subtle, #ECEEE9)',
-        border: `1px solid ${HAIR}`,
-        borderRadius: 0,
-        padding: '2px 6px',
-        whiteSpace: 'nowrap',
+        borderColor: 'var(--border)',
+        backgroundColor: 'var(--surface-raised)',
       }}
     >
-      {children}
-    </span>
-  );
-}
-
-function TelemetryCell({ label, value, color }: { label: string; value: string; color?: string }) {
-  return (
-    <div style={{ border: `1px solid ${HAIR2}`, padding: '5px 8px', background: 'var(--paper, #F6F7F4)' }}>
-      <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.1em', color: GHOST }}>{label}</div>
-      <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, fontWeight: 700, color: color ?? INK, fontVariantNumeric: 'tabular-nums', marginTop: 1 }}>
+      <div
+        className="font-ui text-[10.5px] font-medium"
+        style={{ color: 'var(--ink-muted)' }}
+      >
+        {label}
+      </div>
+      <div
+        className="font-display text-[13px] font-semibold tabular-nums mt-0.5 truncate"
+        style={{ color: color ?? 'var(--ink-loud)' }}
+      >
         {value}
       </div>
     </div>
   );
 }
 
-function ActionBtn({
-  kind, onClick, children,
-}: { kind: 'primary' | 'secondary' | 'link'; onClick: () => void; children: React.ReactNode }) {
-  const base: React.CSSProperties = {
-    fontFamily: 'var(--font-mono)',
-    fontSize: 10.5,
-    fontWeight: 700,
-    letterSpacing: '0.08em',
-    textTransform: 'uppercase',
-    borderRadius: 2,
-    padding: '7px 12px',
-    cursor: 'pointer',
-    width: '100%',
-    textAlign: 'center',
-  };
-  if (kind === 'primary') {
-    Object.assign(base, { background: 'rgba(37,71,200,0.08)', color: COBALT, border: `1px solid ${COBALT}` });
-  } else if (kind === 'secondary') {
-    Object.assign(base, { background: 'var(--paper, #F6F7F4)', color: INK, border: `1px solid ${HAIR}` });
-  } else {
-    Object.assign(base, { background: 'transparent', color: MUTED, border: `1px solid ${HAIR}` });
-  }
-  return (
-    <button onClick={onClick} style={base}>
-      {children}
-    </button>
-  );
-}
-
 function QuietVignette() {
   return (
-    <div className="flex flex-col items-center justify-center" style={{ padding: '72px 0', gap: 12 }}>
+    <div className="flex flex-col items-center justify-center py-20 px-4 gap-3">
       <svg width={190} height={64} viewBox="0 0 190 64" aria-hidden="true">
-        <line x1={4} y1={48} x2={186} y2={48} stroke={COBALT} strokeWidth={0.8} opacity={0.45} />
+        <line
+          x1={4}
+          y1={48}
+          x2={186}
+          y2={48}
+          stroke="var(--accent-primary)"
+          strokeWidth={0.8}
+          opacity={0.45}
+        />
         <g transform="translate(74 30)">
-          <path d="M 0 14 L 4 8 L 40 8 L 40 14 Z" fill="none" stroke={COBALT} strokeWidth={1.3} />
-          <rect x={9} y={3} width={6} height={5} fill="none" stroke={COBALT} strokeWidth={1} />
-          <rect x={16} y={3} width={6} height={5} fill="none" stroke={COBALT} strokeWidth={1} />
-          <rect x={23} y={3} width={6} height={5} fill="none" stroke={COBALT} strokeWidth={1} />
-          <rect x={30} y={2} width={5} height={6} fill="none" stroke={COBALT} strokeWidth={1} />
+          <path
+            d="M 0 14 L 4 8 L 40 8 L 40 14 Z"
+            fill="none"
+            stroke="var(--accent-primary)"
+            strokeWidth={1.3}
+          />
+          <rect x={9} y={3} width={6} height={5} fill="none" stroke="var(--accent-primary)" strokeWidth={1} />
+          <rect x={16} y={3} width={6} height={5} fill="none" stroke="var(--accent-primary)" strokeWidth={1} />
+          <rect x={23} y={3} width={6} height={5} fill="none" stroke="var(--accent-primary)" strokeWidth={1} />
+          <rect x={30} y={2} width={5} height={6} fill="none" stroke="var(--accent-primary)" strokeWidth={1} />
         </g>
-        <path d="M 96 22 q 14 -8 28 -2" stroke={COBALT} strokeWidth={0.9} fill="none" strokeDasharray="3 4" opacity={0.7} />
+        <path
+          d="M 96 22 q 14 -8 28 -2"
+          stroke="var(--accent-primary)"
+          strokeWidth={0.9}
+          fill="none"
+          strokeDasharray="3 4"
+          opacity={0.7}
+        />
       </svg>
-      <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, letterSpacing: '0.16em', color: 'var(--text-secondary)' }}>
-        ALL LANES QUIET — NO ACTIVE DISRUPTIONS
+      <div
+        className="font-ui text-[12px] font-medium text-center"
+        style={{ color: 'var(--ink-muted)' }}
+      >
+        All lanes quiet — no active disruptions
       </div>
     </div>
   );
@@ -173,15 +164,24 @@ function QuietVignette() {
 
 type ShipmentInfo = Pick<ShipmentListItem, 'mode' | 'origin' | 'destination'>;
 
+export interface AlertFeedProps {
+  onOpenInspector?: (shipmentId: string) => void;
+  onEvaluate?: (alertId: string) => void;
+  refreshKey?: number;
+  highlightShipmentId?: string | null;
+  onClearHighlight?: () => void;
+}
+
 export default function AlertFeed({
   onOpenInspector,
   onEvaluate,
   refreshKey,
-}: {
-  onOpenInspector?: (shipmentId: string) => void;
-  onEvaluate?: (alertId: string) => void;
-  refreshKey?: number;
-}) {
+  highlightShipmentId,
+  onClearHighlight,
+}: AlertFeedProps) {
+  const { user } = useAuthStore();
+  const canMutate = user?.role === 'ADMIN' || user?.role === 'OPERATOR';
+
   const [state, setState] = useState<'loading' | 'error' | 'done'>('loading');
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [alertStats, setAlertStats] = useState<{
@@ -194,11 +194,17 @@ export default function AlertFeed({
   const [now, setNow] = useState(() => Date.now());
   const [clock, setClock] = useState<string>('—:—:—');
 
-  // severity / mode / unresolved / text filters — counts computed live
   const [sevFilter, setSevFilter] = useState<'ALL' | SevBucket>('ALL');
-  const [modeFilter, setModeFilter] = useState<'ALL' | string>('ALL');
+  const [modeFilter, setModeFilter] = useState<ModeFilter>('ALL');
   const [unresolvedOnly, setUnresolvedOnly] = useState(false);
-  const [query, setQuery] = useState('');
+  const [queryOverride, setQueryOverride] = useState<{
+    forHighlight: string | null | undefined;
+    value: string;
+  } | null>(null);
+  const query =
+    queryOverride && queryOverride.forHighlight === highlightShipmentId
+      ? queryOverride.value
+      : (highlightShipmentId ?? '');
 
   const load = useCallback(async () => {
     setState('loading');
@@ -210,7 +216,9 @@ export default function AlertFeed({
       setAlerts(alertRes.alerts ?? []);
       setAlertStats({
         total: alertRes.total ?? (alertRes.alerts?.length ?? 0),
-        openCount: alertRes.open_count ?? (alertRes.alerts ?? []).filter((a) => a.status === 'OPEN').length,
+        openCount:
+          alertRes.open_count ??
+          (alertRes.alerts ?? []).filter((a) => a.status === 'OPEN').length,
         openExposure: alertRes.open_exposure_usd ?? null,
       });
       const m = new Map<string, ShipmentInfo>();
@@ -224,18 +232,23 @@ export default function AlertFeed({
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load, refreshKey]);
-
-  // Listen for auth_success so the feed loads when credentials hydrate
   useEffect(() => {
-    const handler = () => { void load(); };
-    if (typeof globalThis.window !== 'undefined') {
-      globalThis.window.addEventListener('nexafreight:auth_success', handler);
-      return () => globalThis.window.removeEventListener('nexafreight:auth_success', handler);
+    const timer = window.setTimeout(() => {
+      void load();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [load, refreshKey]);
+
+  useEffect(() => {
+    const handler = () => {
+      void load();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('nexafreight:auth_success', handler);
+      return () => window.removeEventListener('nexafreight:auth_success', handler);
     }
   }, [load]);
 
-  // live clock + age ticker (client-only, hydration-safe)
   useEffect(() => {
     const tick = () => {
       const d = new Date();
@@ -250,16 +263,29 @@ export default function AlertFeed({
   }, []);
 
   const ack = async (id: string) => {
+    if (!canMutate) return;
     setAcking(id);
     try {
-      await withTimeout(acknowledgeAlert(id, { user_id: 1 }));
+      await withTimeout(acknowledgeAlert(id, { user_id: user?.id ?? 1 }));
       await load();
-    } catch { /* row keeps its button; honesty over silence */ }
-    setAcking(null);
+    } catch {
+      // Keep row's button visible — honesty over silent success
+    } finally {
+      setAcking(null);
+    }
   };
 
   const counts = useMemo(() => {
-    const c = { ALL: alerts.length, CRITICAL: 0, WARNING: 0, INFO: 0, OCEAN: 0, AIR: 0, ROAD: 0, RAIL: 0 };
+    const c = {
+      ALL: alerts.length,
+      CRITICAL: 0,
+      WARNING: 0,
+      INFO: 0,
+      OCEAN: 0,
+      AIR: 0,
+      ROAD: 0,
+      RAIL: 0,
+    };
     for (const a of alerts) {
       c[bucketOf(a.severity)] += 1;
       const mode = String(laneById.get(a.shipment_id)?.mode ?? '').toUpperCase();
@@ -278,255 +304,578 @@ export default function AlertFeed({
     [alerts, alertStats.openExposure],
   );
 
-  const filtered = useMemo(() => alerts.filter((a) => {
-    if (sevFilter !== 'ALL' && bucketOf(a.severity) !== sevFilter) return false;
-    if (modeFilter !== 'ALL') {
-      const mode = String(laneById.get(a.shipment_id)?.mode ?? '').toUpperCase();
-      const norm = mode === 'SEA' ? 'OCEAN' : mode;
-      if (norm !== modeFilter) return false;
-    }
-    if (unresolvedOnly && a.acknowledged_by) return false;
-    if (query.trim()) {
-      const hay = `${a.shipment_id} ${a.disruption_type ?? ''} ${a.status}`.toLowerCase();
-      if (!hay.includes(query.trim().toLowerCase())) return false;
-    }
-    return true;
-  }), [alerts, sevFilter, modeFilter, unresolvedOnly, query, laneById]);
+  const filtered = useMemo(
+    () =>
+      alerts.filter((a) => {
+        if (sevFilter !== 'ALL' && bucketOf(a.severity) !== sevFilter) return false;
+        if (modeFilter !== 'ALL') {
+          const mode = String(laneById.get(a.shipment_id)?.mode ?? '').toUpperCase();
+          const norm = mode === 'SEA' ? 'OCEAN' : mode;
+          if (norm !== modeFilter) return false;
+        }
+        if (unresolvedOnly && (a.acknowledged_by || a.status === 'RESOLVED')) return false;
+        if (query.trim()) {
+          const hay =
+            `${a.shipment_id} ${a.disruption_type ?? ''} ${a.status}`.toLowerCase();
+          if (!hay.includes(query.trim().toLowerCase())) return false;
+        }
+        return true;
+      }),
+    [alerts, sevFilter, modeFilter, unresolvedOnly, query, laneById],
+  );
 
   if (state === 'loading') {
     return (
-      <div className="flex items-center justify-center" style={{ minHeight: 380 }}>
-        <LoadingGlobe caption="QUERYING DISRUPTION FEED..." size={240} />
+      <div className="flex items-center justify-center min-h-[380px]">
+        <LoadingGlobe caption="Loading alerts…" size={140} />
       </div>
     );
   }
 
   if (state === 'error') {
     return (
-      <div className="flex flex-col items-center justify-center" style={{ minHeight: 340, gap: 14 }}>
-        <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, letterSpacing: '0.1em', color: RED, border: `1px solid ${RED}`, borderRadius: 0, padding: '12px 18px' }}>
-          DISRUPTION FEED UNREACHABLE — CHECK THE BACKEND
-        </div>
-        <button
-          onClick={() => { void load(); }}
+      <div className="flex flex-col items-center justify-center min-h-[340px] gap-4 px-4">
+        <div
+          className="font-ui text-[13px] font-medium border rounded-[8px] px-4 py-3 text-center"
           style={{
-            fontFamily: 'var(--font-mono)', fontSize: 11, letterSpacing: '0.14em',
-            background: COBALT, color: '#fff', border: 'none', borderRadius: 2,
-            padding: '9px 22px', cursor: 'pointer',
+            color: 'var(--status-crimson)',
+            borderColor: 'var(--status-crimson)',
+            backgroundColor: 'var(--accent-rose-fill)',
           }}
         >
-          RETRY SYNC
-        </button>
+          Disruption feed unreachable — check the backend.
+        </div>
+        <DraftingButton
+          type="button"
+          variant="primary"
+          onClick={() => void load()}
+          className="font-ui text-[12px]"
+        >
+          Retry sync
+        </DraftingButton>
       </div>
     );
   }
 
-  const modeChips: Array<[string, number]> = [
-    ['OCEAN', counts.OCEAN], ['AIR', counts.AIR], ['ROAD', counts.ROAD], ['RAIL', counts.RAIL],
-  ];
+  const openAlertsDisplay =
+    alertStats.openCount || alerts.filter((a) => !a.acknowledged_by).length;
 
   return (
-    <div>
-      {/* ── title strip ── */}
-      <div style={{ borderBottom: `1px solid ${HAIR}`, background: 'var(--bg-subtle, #ECEEE9)', padding: '14px 18px' }}>
-        <div className="flex flex-wrap items-center justify-between" style={{ gap: 10 }}>
-          <div>
-            <div className="flex items-center" style={{ gap: 8, marginBottom: 4 }}>
-              {counts.CRITICAL > 0 && <Tag color={RED} filled>CRITICAL MARGIN: {counts.CRITICAL >= 3 ? 'HIGH' : 'ELEVATED'}</Tag>}
-              <NeutralTag>
-                {alertStats.openCount || counts.ALL} OPEN DISRUPTIONS
-                {alertStats.total > alerts.length ? ` (SHOWING ${alerts.length} OF ${alertStats.total})` : ''}
-              </NeutralTag>
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.1em', color: GHOST }}>[DERIVED]</span>
+    <div className="w-full">
+      {/* Summary & KPI Header Strip */}
+      <div
+        className="border-b px-4 sm:px-6 py-5"
+        style={{
+          borderColor: 'var(--border)',
+          backgroundColor: 'var(--bg-subtle)',
+        }}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 mb-2">
+              {counts.CRITICAL > 0 && (
+                <Tag color="var(--status-crimson)" tinted>
+                  Critical margin: {counts.CRITICAL >= 3 ? 'High' : 'Elevated'}
+                </Tag>
+              )}
+              <span
+                className="inline-flex items-center px-2.5 py-0.5 rounded-full font-ui text-[11px] font-medium border"
+                style={{
+                  color: 'var(--ink-loud)',
+                  backgroundColor: 'var(--surface-solid)',
+                  borderColor: 'var(--border)',
+                }}
+              >
+                {openAlertsDisplay} open disruptions
+                {alertStats.total > alerts.length
+                  ? ` (${alerts.length} of ${alertStats.total})`
+                  : ''}
+              </span>
+              <ProvenanceChip provenance="DERIVED" size="xs" />
             </div>
-            <h1 style={{ fontFamily: 'var(--font-ui)', fontSize: 26, fontWeight: 700, letterSpacing: '-0.01em', color: INK, textTransform: 'uppercase', lineHeight: 1.1 }}>
-              Active Alerts &amp; Disruptions
+
+            <h1
+              className="m-0 leading-tight"
+              style={{ color: 'var(--ink-loud)' }}
+            >
+              <span className="font-display text-[26px] sm:text-[30px] font-semibold tracking-tight">
+                Active Alerts{' '}
+              </span>
+              <span className="font-serif-editorial text-[28px] sm:text-[32px] font-normal">
+                &amp; Disruptions
+              </span>
             </h1>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, letterSpacing: '0.14em', color: MUTED, marginTop: 3 }}>
-              REAL-TIME EXCEPTION FEED // {counts.CRITICAL} CRITICAL · {counts.WARNING} WARNING · {counts.INFO} INFO
+            <div
+              className="font-ui text-[12px] mt-1 tabular-nums"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              Exception feed · {counts.CRITICAL} critical ·{' '}
+              {counts.WARNING} warning · {counts.INFO} info
             </div>
           </div>
-          <div className="flex flex-col items-end" style={{ gap: 6 }}>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 13, fontWeight: 700, color: INK, fontVariantNumeric: 'tabular-nums' }}>
+
+          <div className="flex flex-col sm:items-end gap-1.5">
+            <div
+              className="font-mono text-[12px] font-semibold tabular-nums"
+              style={{ color: 'var(--ink-loud)' }}
+            >
               {clock}
             </div>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.12em', color: GHOST }}>
-              MOD-402 // EXCEPT_FEED
-            </div>
-            <div className="flex items-center" style={{ gap: 6 }}>
+            <div className="flex items-center gap-2">
               <ProvenanceChip provenance="REAL" size="sm" />
-              <span style={{
-                fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.1em', fontWeight: 700,
-                color: GREEN, border: `1px solid ${GREEN}`, padding: '2px 6px',
-              }}>
-                ● FEED LIVE
+              <span
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border font-ui text-[11px] font-medium"
+                style={{
+                  color: 'var(--status-jade)',
+                  borderColor: 'var(--status-jade)',
+                  backgroundColor: 'var(--surface-solid)',
+                }}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{ backgroundColor: 'var(--status-jade)' }}
+                />
+                Feed live
               </span>
             </div>
           </div>
         </div>
 
-        {/* KPI cards — all real */}
-        <div className="grid grid-cols-3" style={{ gap: 12, marginTop: 16 }}>
-          <div style={{ border: `1px solid ${HAIR}`, background: 'var(--paper, #F6F7F4)', padding: '10px 12px' }}>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.12em', color: MUTED }}>OPEN ALERTS</div>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 26, fontWeight: 700, color: counts.CRITICAL > 0 ? RED : INK, lineHeight: 1.15, fontVariantNumeric: 'tabular-nums' }}>
-              {alertStats.openCount || alerts.filter((a) => !a.acknowledged_by).length}
+        {/* 3 Editorial KPI Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4">
+          <div
+            className="rounded-[8px] border p-3.5"
+            style={{
+              backgroundColor: 'var(--surface-solid)',
+              borderColor: 'var(--border)',
+            }}
+          >
+            <div
+              className="font-ui text-[11.5px] font-medium"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              Open alerts
             </div>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.08em', color: GHOST, fontVariantNumeric: 'tabular-nums' }}>
-              {counts.CRITICAL} CRITICAL IN VIEW ({alerts.length} OF {alertStats.total || alerts.length} LOADED)
+            <div
+              className="font-display text-[26px] font-semibold leading-tight mt-1 tabular-nums tracking-tight"
+              style={{
+                color: counts.CRITICAL > 0 ? 'var(--status-crimson)' : 'var(--ink-loud)',
+              }}
+            >
+              <SlidingNumber value={openAlertsDisplay} />
+            </div>
+            <div
+              className="font-ui text-[11px] mt-1 tabular-nums"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              {counts.CRITICAL} critical in view · {alerts.length} of{' '}
+              {alertStats.total || alerts.length} loaded
             </div>
           </div>
-          <div style={{ border: `1px solid ${HAIR}`, background: 'var(--paper, #F6F7F4)', padding: '10px 12px' }}>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.12em', color: MUTED }}>OPEN EXPOSURE</div>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 26, fontWeight: 700, color: INK, lineHeight: 1.15, fontVariantNumeric: 'tabular-nums' }}>
+
+          <div
+            className="rounded-[8px] border p-3.5"
+            style={{
+              backgroundColor: 'var(--surface-solid)',
+              borderColor: 'var(--border)',
+            }}
+          >
+            <div
+              className="font-ui text-[11.5px] font-medium"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              Open exposure (₹)
+            </div>
+            <div
+              className="font-display text-[26px] font-semibold leading-tight mt-1 tabular-nums tracking-tight"
+              style={{ color: 'var(--ink-loud)' }}
+            >
               {formatInrCompact(usdToInr(exposureTotal))}
             </div>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.08em', color: GHOST }}>
-              Σ FINANCIAL EXPOSURE
+            <div
+              className="font-ui text-[11px] mt-1"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              Total financial exposure in INR
             </div>
           </div>
-          <div style={{ border: `1px solid ${HAIR}`, background: 'var(--paper, #F6F7F4)', padding: '10px 12px' }}>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.12em', color: MUTED }}>MODE SPLIT</div>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 15, fontWeight: 700, color: INK, lineHeight: 1.7, fontVariantNumeric: 'tabular-nums' }}>
-              OCEAN {counts.OCEAN} · AIR {counts.AIR} · ROAD {counts.ROAD}
+
+          <div
+            className="rounded-[8px] border p-3.5"
+            style={{
+              backgroundColor: 'var(--surface-solid)',
+              borderColor: 'var(--border)',
+            }}
+          >
+            <div
+              className="font-ui text-[11.5px] font-medium"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              Mode split
             </div>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.08em', color: GHOST }}>
-              BY CONSIGNMENT MODE
+            <div
+              className="font-display text-[15px] font-semibold leading-relaxed mt-2 tabular-nums"
+              style={{ color: 'var(--ink-loud)' }}
+            >
+              Ocean {counts.OCEAN} · Air {counts.AIR} · Road {counts.ROAD}
+              {counts.RAIL > 0 ? ` · Rail ${counts.RAIL}` : ''}
+            </div>
+            <div
+              className="font-ui text-[11px] mt-1"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              By consignment mode
             </div>
           </div>
         </div>
       </div>
 
-      {/* ── filter bar ── */}
-      <div style={{ borderBottom: `1px solid ${HAIR}`, padding: '10px 18px', display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-        {(['ALL', 'CRITICAL', 'WARNING', 'INFO'] as const).map((k) => (
-          <button
-            key={k}
-            onClick={() => setSevFilter(k)}
-            style={{
-              fontFamily: 'var(--font-mono)', fontSize: 10.5, fontWeight: 700, letterSpacing: '0.08em',
-              padding: '5px 10px', cursor: 'pointer', borderRadius: 0,
-              border: `1px solid ${sevFilter === k ? INK : HAIR}`,
-              background: sevFilter === k ? INK : 'var(--paper, #F6F7F4)',
-              color: sevFilter === k ? '#F6F7F4' : INK,
-            }}
-          >
-            [{k === 'ALL' ? 'ALL' : k} ({k === 'ALL' ? counts.ALL : counts[k]})]
-          </button>
-        ))}
-        <span style={{ width: 1, height: 18, background: HAIR, margin: '0 4px' }} />
-        {modeChips.map(([m, n]) => (
-          <button
-            key={m}
-            onClick={() => setModeFilter(modeFilter === m ? 'ALL' : m)}
-            style={{
-              fontFamily: 'var(--font-mono)', fontSize: 10.5, letterSpacing: '0.08em',
-              padding: '5px 10px', cursor: 'pointer', borderRadius: 0,
-              border: `1px solid ${modeFilter === m ? COBALT : HAIR}`,
-              background: modeFilter === m ? 'rgba(37,71,200,0.08)' : 'var(--paper, #F6F7F4)',
-              color: modeFilter === m ? COBALT : MUTED,
-            }}
-          >
-            [MODE: {m} ({n})]
-          </button>
-        ))}
-        <span style={{ width: 1, height: 18, background: HAIR, margin: '0 4px' }} />
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+      {/* Filter Toolbar */}
+      <div
+        className="border-b px-4 sm:px-6 py-2.5 flex flex-wrap items-center gap-2"
+        style={{
+          borderColor: 'var(--border)',
+          backgroundColor: 'var(--surface-raised)',
+        }}
+      >
+        <SlidingTabPill<'ALL' | SevBucket>
+          layoutId="alerts-severity-pill"
+          value={sevFilter}
+          onChange={setSevFilter}
+          options={[
+            { value: 'ALL', label: `All (${counts.ALL})` },
+            { value: 'CRITICAL', label: `Critical (${counts.CRITICAL})` },
+            { value: 'WARNING', label: `Warning (${counts.WARNING})` },
+            { value: 'INFO', label: `Info (${counts.INFO})` },
+          ]}
+        />
+
+        <span
+          className="hidden sm:inline-block w-px h-5 mx-1"
+          style={{ backgroundColor: 'var(--border)' }}
+          aria-hidden="true"
+        />
+
+        <SlidingTabPill<ModeFilter>
+          layoutId="alerts-mode-pill"
+          value={modeFilter}
+          onChange={setModeFilter}
+          options={[
+            { value: 'ALL', label: `All (${counts.ALL})` },
+            { value: 'OCEAN', label: `Ocean (${counts.OCEAN})` },
+            { value: 'AIR', label: `Air (${counts.AIR})` },
+            { value: 'ROAD', label: `Road (${counts.ROAD})` },
+            { value: 'RAIL', label: `Rail (${counts.RAIL})` },
+          ]}
+        />
+
+        <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[3px] cursor-pointer select-none">
           <input
             type="checkbox"
             checked={unresolvedOnly}
             onChange={(e) => setUnresolvedOnly(e.target.checked)}
-            style={{ width: 13, height: 13, accentColor: INK }}
+            className="w-3.5 h-3.5 accent-[var(--accent-primary)]"
           />
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, letterSpacing: '0.08em', color: INK }}>[UNRESOLVED ONLY]</span>
+          <span
+            className="font-ui text-[12px] font-medium"
+            style={{ color: 'var(--ink-body)' }}
+          >
+            Unresolved only
+          </span>
         </label>
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="FILTER EXCEPTION CODE // CONSIGNMENT…"
-          style={{
-            marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 11, letterSpacing: '0.06em',
-            border: `1px solid ${HAIR}`, borderRadius: 2, background: 'var(--paper, #F6F7F4)',
-            color: INK, padding: '6px 10px', width: 280, outline: 'none',
-          }}
-        />
+
+        {/* Search input */}
+        <div className="relative ml-auto w-full sm:w-[260px]">
+          <Search
+            className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            style={{ color: 'var(--ink-muted)' }}
+            aria-hidden="true"
+          />
+          <input
+            value={query}
+            onChange={(e) =>
+              setQueryOverride({
+                forHighlight: highlightShipmentId,
+                value: e.target.value,
+              })
+            }
+            placeholder="Filter code / consignment…"
+            aria-label="Filter alerts by code or consignment"
+            className="w-full rounded-[7px] border pl-8 pr-7 py-1.5 font-ui text-[12px] focus:outline-none focus:border-[var(--accent-primary)]"
+            style={{
+              backgroundColor: 'var(--surface-solid)',
+              borderColor: 'var(--border)',
+              color: 'var(--ink-loud)',
+            }}
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => {
+                setQueryOverride({ forHighlight: highlightShipmentId, value: '' });
+                onClearHighlight?.();
+              }}
+              aria-label="Clear filter"
+              className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* ── timeline feed ── */}
+      {/* Linked Shipment Banner (from /insights MOD-406) */}
+      {highlightShipmentId && (
+        <div
+          className="px-4 sm:px-6 py-2 border-b flex items-center justify-between gap-2 font-mono text-[11px]"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border)',
+            color: 'var(--ink-body)',
+          }}
+        >
+          <span>
+            Focused on shipment{' '}
+            <strong style={{ color: 'var(--accent-primary)' }}>
+              {highlightShipmentId.slice(0, 8).toUpperCase()}
+            </strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setQueryOverride(null);
+              onClearHighlight?.();
+            }}
+            className="underline cursor-pointer"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            Show all
+          </button>
+        </div>
+      )}
+
+      {/* Timeline Spine Feed */}
       {filtered.length === 0 ? (
         <QuietVignette />
       ) : (
-        <div style={{ position: 'relative', padding: '18px 18px 10px 34px' }}>
-          <div style={{ position: 'absolute', left: 13, top: 18, bottom: 10, width: 1, background: HAIR }} aria-hidden="true" />
-          <div className="flex flex-col" style={{ gap: 16 }}>
+        <div className="relative px-4 sm:px-6 pl-9 sm:pl-11 py-5">
+          <div
+            className="absolute left-5 sm:left-6 top-5 bottom-5 w-px"
+            style={{ backgroundColor: 'var(--border-strong)' }}
+            aria-hidden="true"
+          />
+          <div className="flex flex-col gap-4">
             {filtered.map((a) => {
               const bucket = bucketOf(a.severity);
               const lane = laneById.get(a.shipment_id);
-              const open = !a.acknowledged_by;
+              const isOpen = !a.acknowledged_by;
+              const isHighlighted =
+                Boolean(highlightShipmentId) &&
+                a.shipment_id.toLowerCase().startsWith(highlightShipmentId!.toLowerCase());
+
               return (
-                <div key={a.id} style={{ position: 'relative' }}>
-                  <span style={{
-                    position: 'absolute', left: -26, top: 14, width: 9, height: 9, borderRadius: 99,
-                    background: bucket === 'INFO' ? COBALT : BUCKET_COLOR[bucket],
-                    outline: '2px solid var(--paper, #F6F7F4)',
-                  }} aria-hidden="true" />
-                  <div style={{ border: `1px solid ${HAIR}`, borderLeft: `3px solid ${bucket === 'INFO' ? COBALT : BUCKET_COLOR[bucket]}`, background: 'var(--surface-bright, #fff)', padding: 12 }}>
-                    {/* row 1: time + tags */}
-                    <div className="flex flex-wrap items-center" style={{ gap: 6 }}>
-                      <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, fontWeight: 700, color: INK, fontVariantNumeric: 'tabular-nums' }}>
+                <div key={a.id} className="relative">
+                  {/* Spine node */}
+                  <span
+                    className="absolute -left-[20px] top-4 w-2.5 h-2.5 rounded-full"
+                    style={{
+                      backgroundColor: BUCKET_COLOR[bucket],
+                      outline: '2px solid var(--bg-canvas)',
+                    }}
+                    aria-hidden="true"
+                  />
+
+                  <article
+                    className={`rounded-[4px] border p-4 transition-colors ${
+                      isHighlighted ? 'drafting-brackets' : ''
+                    }`}
+                    style={{
+                      backgroundColor: 'var(--surface-solid)',
+                      borderColor: isHighlighted
+                        ? 'var(--accent-primary)'
+                        : 'var(--border)',
+                      borderLeftWidth: 3,
+                      borderLeftColor: BUCKET_COLOR[bucket],
+                    }}
+                  >
+                    {/* Top meta row */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className="font-mono text-[12px] font-semibold tabular-nums"
+                        style={{ color: 'var(--ink-loud)' }}
+                      >
                         {utcClock(a.created_at)}
                       </span>
-                      <Tag color={BUCKET_COLOR[bucket]} filled>{bucket}: {prettyType(a.disruption_type)}</Tag>
-                      <NeutralTag>{String(a.shipment_id).slice(0, 8).toUpperCase()}</NeutralTag>
-                      {lane && <NeutralTag>{String(lane.mode).toUpperCase()} · {String(lane.origin).toUpperCase()} → {String(lane.destination).toUpperCase()}</NeutralTag>}
-                      <ProvenanceChip provenance={(a.provenance as 'REAL' | 'DERIVED' | 'SIMULATED' | 'CALIBRATED' | 'HISTORICAL') ?? 'DERIVED'} size="sm" />
+                      <Tag color={BUCKET_COLOR[bucket]} tinted>
+                        {bucket}: {prettyType(a.disruption_type)}
+                      </Tag>
+                      <span
+                        className="px-2 py-0.5 rounded-[3px] border font-mono text-[10px]"
+                        style={{
+                          color: 'var(--ink-loud)',
+                          borderColor: 'var(--border)',
+                          backgroundColor: 'var(--bg-subtle)',
+                        }}
+                      >
+                        {String(a.shipment_id).slice(0, 8).toUpperCase()}
+                      </span>
+                      {lane && (
+                        <span
+                          className="px-2 py-0.5 rounded-[3px] border font-mono text-[10px]"
+                          style={{
+                            color: 'var(--ink-body)',
+                            borderColor: 'var(--border)',
+                            backgroundColor: 'var(--bg-subtle)',
+                          }}
+                        >
+                          {String(lane.mode).toUpperCase()} ·{' '}
+                          {String(lane.origin ?? '—').toUpperCase()} →{' '}
+                          {String(lane.destination ?? '—').toUpperCase()}
+                        </span>
+                      )}
+                      <ProvenanceChip
+                        provenance={a.provenance ?? 'DERIVED'}
+                        size="xs"
+                      />
                     </div>
 
-                    {/* row 2: title + actions */}
-                    <div className="flex flex-col md:flex-row md:items-start justify-between" style={{ gap: 10, marginTop: 8 }}>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontFamily: 'var(--font-ui)', fontSize: 16.5, fontWeight: 700, letterSpacing: '-0.01em', color: INK }}>
-                          Incident #DIS-{String(a.disruption_id ?? a.id).slice(0, 5).toUpperCase()}: {prettyType(a.disruption_type)}
-                          {lane ? ` — ${String(lane.origin).toUpperCase()} → ${String(lane.destination).toUpperCase()}` : ''}
-                        </div>
-                        <div style={{ fontFamily: 'var(--font-ui)', fontSize: 12.5, color: MUTED, lineHeight: 1.55, marginTop: 3 }}>
-                          Consignment <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{String(a.shipment_id).slice(0, 8).toUpperCase()}</span>
-                          {' '}({lane ? `${String(lane.mode).toLowerCase()} lane` : 'mode —'}). {open ? 'Unacknowledged exception awaiting operator decision.' : 'Acknowledged — monitoring.'} Exposure{' '}
-                          <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: a.financial_exposure > 0 ? RED : MUTED }}>
+                    {/* Title + Description + Action Buttons */}
+                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 mt-3">
+                      <div className="min-w-0 flex-1">
+                        <h3
+                          className="font-display text-[17px] font-semibold tracking-tight m-0"
+                          style={{ color: 'var(--ink-loud)' }}
+                        >
+                          Incident #DIS-{String(a.disruption_id ?? a.id).slice(0, 5).toUpperCase()}:{' '}
+                          {prettyType(a.disruption_type)}
+                          {lane
+                            ? ` — ${String(lane.origin ?? '—').toUpperCase()} → ${String(lane.destination ?? '—').toUpperCase()}`
+                            : ''}
+                        </h3>
+                        <p
+                          className="font-ui text-[13px] leading-relaxed mt-1 mb-0"
+                          style={{ color: 'var(--ink-body)' }}
+                        >
+                          Consignment{' '}
+                          <span className="font-mono font-semibold">
+                            {String(a.shipment_id).slice(0, 8).toUpperCase()}
+                          </span>{' '}
+                          ({lane ? `${String(lane.mode).toLowerCase()} lane` : 'mode —'}).{' '}
+                          {isOpen
+                            ? 'Unacknowledged exception awaiting operator decision.'
+                            : 'Acknowledged — monitoring.'}{' '}
+                          Exposure{' '}
+                          <span
+                            className="font-mono font-semibold tabular-nums"
+                            style={{
+                              color:
+                                a.financial_exposure > 0
+                                  ? 'var(--status-crimson)'
+                                  : 'var(--ink-muted)',
+                            }}
+                          >
                             {formatInrCompact(usdToInr(a.financial_exposure || 0))}
-                          </span>.
+                          </span>
+                          .
+                        </p>
+
+                        {/* 6-Cell Telemetry Grid */}
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-3 max-w-[580px]">
+                          <TelemetryCell
+                            label="Financial exposure"
+                            value={formatInrCompact(usdToInr(a.financial_exposure || 0))}
+                            color={
+                              a.financial_exposure > 0
+                                ? 'var(--status-crimson)'
+                                : 'var(--ink-loud)'
+                            }
+                          />
+                          <TelemetryCell
+                            label="Severity"
+                            value={String(a.severity).charAt(0) + String(a.severity).slice(1).toLowerCase()}
+                            color={BUCKET_COLOR[bucket]}
+                          />
+                          <TelemetryCell
+                            label={isOpen ? 'State' : 'Acknowledged by'}
+                            value={
+                              isOpen
+                                ? String(a.status).charAt(0) + String(a.status).slice(1).toLowerCase()
+                                : `User ${a.acknowledged_by}`
+                            }
+                          />
+                          <TelemetryCell label="Age" value={ageOf(a.created_at, now).toLowerCase()} />
+                          <TelemetryCell
+                            label="Consignment"
+                            value={String(a.shipment_id).slice(0, 8).toUpperCase()}
+                          />
+                          <TelemetryCell
+                            label="Disruption"
+                            value={`DIS-${String(a.disruption_id ?? a.id).slice(0, 5).toUpperCase()}`}
+                          />
                         </div>
                       </div>
-                      <div className="flex flex-row md:flex-col items-stretch md:items-end" style={{ gap: 6, flexShrink: 0, minWidth: 172 }}>
-                        <ActionBtn kind="primary" onClick={() => onEvaluate?.(a.id)}>Evaluate Recovery</ActionBtn>
-                        {open ? (
-                          <ActionBtn kind="secondary" onClick={() => { void ack(a.id); }}>
-                            {acking === a.id ? '···' : 'Acknowledge'}
-                          </ActionBtn>
+
+                      {/* Action stack */}
+                      <div className="flex flex-col sm:flex-row lg:flex-col gap-2 flex-shrink-0 lg:w-[196px]">
+                        <DraftingButton
+                          type="button"
+                          variant="rose"
+                          onClick={() => onEvaluate?.(a.id)}
+                          className="w-full py-2 text-[12px] font-ui font-medium"
+                        >
+                          Evaluate recovery
+                        </DraftingButton>
+
+                        {isOpen ? (
+                          <button
+                            type="button"
+                            onClick={() => void ack(a.id)}
+                            disabled={!canMutate || acking === a.id}
+                            title={
+                              !canMutate
+                                ? 'Operator/Admin role required to acknowledge alerts'
+                                : 'Acknowledge incident'
+                            }
+                            className="w-full px-3 py-2 rounded-[6px] border font-ui text-[12px] font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+                            style={{
+                              backgroundColor: 'var(--surface-raised)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--ink-loud)',
+                            }}
+                          >
+                            {acking === a.id ? 'Acknowledging…' : 'Acknowledge'}
+                          </button>
                         ) : (
-                          <span style={{
-                            fontFamily: 'var(--font-mono)', fontSize: 10, fontWeight: 700, letterSpacing: '0.08em',
-                            color: GREEN, border: `1px solid ${GREEN}`, padding: '6px 12px', textAlign: 'center',
-                          }}>
-                            ✓ ACKNOWLEDGED
+                          <span
+                            className="w-full px-3 py-2 rounded-[6px] border font-ui text-[12px] font-medium text-center"
+                            style={{
+                              color: 'var(--status-jade)',
+                              borderColor: 'var(--status-jade)',
+                              backgroundColor: 'var(--surface-raised)',
+                            }}
+                          >
+                            ✓ Acknowledged
                           </span>
                         )}
+
                         {onOpenInspector && (
-                          <ActionBtn kind="link" onClick={() => onOpenInspector(a.shipment_id)}>View Telemetry Log</ActionBtn>
+                          <button
+                            type="button"
+                            onClick={() => onOpenInspector(a.shipment_id)}
+                            className="w-full px-3 py-2 rounded-[6px] border font-ui text-[12px] font-medium cursor-pointer transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-loud)]"
+                            style={{
+                              backgroundColor: 'transparent',
+                              borderColor: 'var(--border)',
+                              color: 'var(--ink-muted)',
+                            }}
+                          >
+                            View telemetry log
+                          </button>
                         )}
                       </div>
                     </div>
-
-                    {/* row 3: telemetry chips — real fields only */}
-                    <div className="grid grid-cols-3" style={{ gap: 6, marginTop: 10, maxWidth: 560 }}>
-                      <TelemetryCell label="FIN EXPOSURE" value={formatInrCompact(usdToInr(a.financial_exposure || 0))} color={a.financial_exposure > 0 ? RED : INK} />
-                      <TelemetryCell label="SEVERITY" value={String(a.severity).toUpperCase()} color={BUCKET_COLOR[bucket]} />
-                      <TelemetryCell label={open ? 'STATE' : 'ACK BY'} value={open ? String(a.status).toUpperCase() : `USER ${a.acknowledged_by}`} />
-                      <TelemetryCell label="AGE" value={ageOf(a.created_at, now).replace('AGE ', '')} />
-                      <TelemetryCell label="CONSIGNMENT" value={String(a.shipment_id).slice(0, 8).toUpperCase()} />
-                      <TelemetryCell label="DISRUPTION" value={`DIS-${String(a.disruption_id ?? a.id).slice(0, 5).toUpperCase()}`} />
-                    </div>
-                  </div>
+                  </article>
                 </div>
               );
             })}
@@ -534,28 +883,35 @@ export default function AlertFeed({
         </div>
       )}
 
-      {/* ── footer strip ── */}
-      <div
-        className="pl-[18px] pr-[18px] md:pr-56"
+      {/* Footer Strip */}
+      <footer
+        className="border-t px-4 sm:px-6 md:pr-56 py-3 flex flex-wrap items-center justify-between gap-2"
         style={{
-          borderTop: `1px solid ${HAIR}`, background: 'var(--bg-subtle, #ECEEE9)',
-          paddingTop: 10, paddingBottom: 10, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+          borderColor: 'var(--border)',
+          backgroundColor: 'var(--bg-subtle)',
         }}
       >
-        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, letterSpacing: '0.12em', color: MUTED }}>
-          STREAMING: {filtered.length} OF {alertStats.total || counts.ALL} TOTAL ({alerts.length} LOADED · {alertStats.openCount} OPEN) // EVENT BUFFER NOMINAL
+        <span
+          className="font-ui text-[12px] tabular-nums"
+          style={{ color: 'var(--ink-muted)' }}
+        >
+          Showing {filtered.length} of {alertStats.total || counts.ALL} total (
+          {alerts.length} loaded · {alertStats.openCount} open)
         </span>
         <button
-          onClick={() => { void load(); }}
+          type="button"
+          onClick={() => void load()}
+          className="inline-flex items-center gap-1.5 rounded-[6px] border px-3 py-1.5 font-ui text-[12px] font-medium cursor-pointer transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
           style={{
-            fontFamily: 'var(--font-mono)', fontSize: 10.5, fontWeight: 700, letterSpacing: '0.1em',
-            border: `1px solid ${HAIR}`, background: 'var(--paper, #F6F7F4)', color: INK,
-            borderRadius: 2, padding: '6px 14px', cursor: 'pointer',
+            borderColor: 'var(--border)',
+            backgroundColor: 'var(--surface-solid)',
+            color: 'var(--ink-loud)',
           }}
         >
-          [REFRESH FEED]
+          <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Refresh feed</span>
         </button>
-      </div>
+      </footer>
     </div>
   );
 }

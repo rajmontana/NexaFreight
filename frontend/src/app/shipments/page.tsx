@@ -1,16 +1,16 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '@/store/useAuthStore';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import ShipmentManifestView from '@/components/ShipmentManifestView';
-import { ProvenanceChip } from '@/components/ProvenanceBadge';
-import PlexusHeader from '@/components/illustrations/PlexusHeader';
+import ShipmentInspectorPanel from '@/components/ShipmentInspectorPanel';
 
 function ShipmentsPageContent() {
   const router = useRouter();
-  const { isAuthenticated, isHydrated } = useAuthStore();
+  const { isAuthenticated, isHydrated, user } = useAuthStore();
+  const [selectedShipmentId, setSelectedShipmentId] = useState<string | null>(null);
 
   useEffect(() => {
     if (isHydrated && !isAuthenticated) {
@@ -18,50 +18,33 @@ function ShipmentsPageContent() {
     }
   }, [isHydrated, isAuthenticated, router]);
 
+  const handleCloseInspector = useCallback(() => {
+    setSelectedShipmentId(null);
+  }, []);
+
   if (!isHydrated || !isAuthenticated) return null;
 
   return (
     <div
       className="fixed inset-0 overflow-hidden flex flex-col"
-      style={{ backgroundColor: 'var(--paper)', color: 'var(--ink)' }}
+      style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--ink-loud)' }}
     >
-      <div className="pl-[58px] h-full flex flex-col relative overflow-hidden">
-        {/* Cockpit Status Strip */}
-        <header
-          className="h-12 border-b flex items-center justify-between px-4 z-[1040] select-none flex-shrink-0 relative overflow-hidden"
-          style={{
-            backgroundColor: 'var(--paper)',
-            borderColor: 'var(--border-hairline)',
-          }}
-        >
-          <PlexusHeader />
-          <div className="relative z-10 flex items-center gap-3">
-            <div className="flex items-center gap-2">
-              <span className="font-ui text-[13px] font-bold tracking-wider text-[var(--ink)]">
-                SHIPMENT MANIFEST
-              </span>
-              <span className="text-[var(--border-hairline)]">/</span>
-              <span className="hidden sm:inline font-mono text-[10px] text-[var(--text-secondary)]">
-                MULTIMODAL WAYBILLS & ROUTE MILESTONES
-              </span>
-            </div>
-            <ProvenanceChip provenance="DERIVED" size="sm" />
-          </div>
-
-          <div className="flex items-center gap-2 font-mono text-[10px] text-[var(--text-secondary)]">
-            <span className="px-2 py-0.5 rounded-[2px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
-              LEDGER ACTIVE
-            </span>
-          </div>
-        </header>
-
-        {/* Full-Page Waybills Ledger */}
-        <main className="flex-1 relative overflow-hidden bg-[var(--paper)]">
+      <div className="sm:pl-[58px] pb-[72px] sm:pb-0 h-full flex flex-col relative overflow-hidden">
+        {/* Waybill Ledger (single clean header inside ShipmentManifestView; auto-compacts when peek drawer opens) */}
+        <main className="flex-1 relative overflow-hidden">
           <ShipmentManifestView
-            onSelectShipment={(id) => router.push(`/shipments/${id}`)}
-            selectedShipmentId={null}
+            onSelectShipment={(id) => setSelectedShipmentId(id)}
+            selectedShipmentId={selectedShipmentId}
+            isCompacted={Boolean(selectedShipmentId)}
           />
         </main>
+
+        {/* Right Peek Dossier Drawer */}
+        <ShipmentInspectorPanel
+          shipmentId={selectedShipmentId}
+          onClose={handleCloseInspector}
+          viewerRole={user?.role ?? 'VIEWER'}
+        />
       </div>
     </div>
   );
