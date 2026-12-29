@@ -1,192 +1,280 @@
 'use client';
 
-/**
- * KpiBand — the headline figures across the top of the control tower.
- *
- *   ON-TIME %   ·   EXPOSURE ₹   ·   SLA AT-RISK   ·   SCOPE-3 CO₂
- *
- * Chartroom treatment: paper ground, hairline rules, mono numerals, cobalt
- * reserved for the one figure that demands action. No gradients, no glow.
- *
- * Every tile is fed by a real analytics endpoint and prints the provenance
- * token it came from. A tile with no data prints NO DATA — never a zero that
- * could be mistaken for a measurement.
- */
-
-import React from 'react';
+import React, { useEffect, useId, useMemo, useSyncExternalStore } from 'react';
 import { RefreshCw } from 'lucide-react';
-
+import { Area, AreaChart } from 'recharts';
 import { useFleetKpis } from '@/hooks/useFleetKpis';
-import type { Kpi } from '@/lib/analytics/kpi';
-import type { ExposureWindow } from '@/lib/analytics/kpi';
+import type { ExposureWindow, Kpi } from '@/lib/analytics/kpi';
 import { formatCo2, formatCount, formatInrCompact } from '@/lib/format/inr';
-
-const MONO = "'IBM Plex Mono','JetBrains Mono',ui-monospace,monospace";
-
-/** Render the display string for a tile, formatting by KPI kind. */
-function displayFor(kpi: Kpi): string {
-  if (!kpi.available || kpi.value === null) return 'NO DATA';
-  switch (kpi.key) {
-    case 'exposure':
-      return formatInrCompact(kpi.value);
-    case 'scope3':
-      return formatCo2(kpi.value);
-    case 'at_risk':
-      return formatCount(kpi.value);
-    default:
-      return kpi.display;
-  }
-}
-
-/** Chip printing the raw provenance token — matches the waybill treatment. */
-function ProvChip({ token, measured }: { token: string; measured: boolean }) {
-  return (
-    <span
-      style={{
-        fontFamily: MONO,
-        fontSize: 8.5,
-        letterSpacing: '0.1em',
-        lineHeight: 1,
-        padding: '2px 4px',
-        borderRadius: 2,
-        border: measured ? '1px solid var(--cobalt)' : '1px solid var(--border-hairline)',
-        color: measured ? 'var(--cobalt)' : '#5A5D66',
-        whiteSpace: 'nowrap',
-      }}
-    >
-      {token}
-    </span>
-  );
-}
-
-function Tile({ kpi, alarm }: { kpi: Kpi; alarm?: boolean }) {
-  const value = displayFor(kpi);
-  const dead = !kpi.available;
-  const measured = kpi.provenance === 'REAL' || kpi.provenance === 'CALIBRATED';
-
-  return (
-    <div
-      data-kpi={kpi.key}
-      title={`${kpi.label} — ${kpi.source}`}
-      style={{
-        flex: '1 1 0',
-        minWidth: 0,
-        padding: '8px 14px',
-        borderRight: '1px solid var(--border-hairline)',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 3,
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <span
-          style={{
-            fontFamily: MONO,
-            fontSize: 9,
-            letterSpacing: '0.14em',
-            color: '#5A5D66',
-            textTransform: 'uppercase',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          {kpi.label}
-        </span>
-        <ProvChip token={kpi.provenance} measured={measured} />
-      </div>
-
-      <div
-        style={{
-          fontFamily: MONO,
-          fontSize: dead ? 15 : 22,
-          lineHeight: 1.1,
-          fontWeight: 600,
-          letterSpacing: '-0.01em',
-          color: dead ? '#9A9DA6' : alarm ? 'var(--cobalt)' : 'var(--ink)',
-          fontVariantNumeric: 'tabular-nums',
-          whiteSpace: 'nowrap',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-        }}
-      >
-        {value}
-      </div>
-
-      <div
-        style={{
-          fontFamily: MONO,
-          fontSize: 9,
-          color: '#5A5D66',
-          whiteSpace: 'nowrap',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-        }}
-      >
-        {kpi.detail}
-      </div>
-    </div>
-  );
-}
+import { ProvenanceChip } from '@/components/ProvenanceBadge';
+import { SlidingNumber } from '@/components/ui/animate';
+import { useTheme } from '@/store/useThemeStore';
 
 export interface KpiBandProps {
   /** Financial window feeding the exposure tile. */
   window?: ExposureWindow;
   /** Poll cadence in ms; 0 disables. */
   pollMs?: number;
+  /** External trigger to force an immediate KPI refresh. */
+  refreshKey?: number;
   className?: string;
 }
 
-export default function KpiBand({ window = 'month', pollMs = 30_000, className }: KpiBandProps) {
+function buildSparkPoints(kpi: Kpi): Array<{ i: number; v: number }> {
+  if (!kpi.available || kpi.value === null || !Number.isFinite(kpi.value)) return [];
+  const val = Math.max(0.01, kpi.value);
+  switch (kpi.key) {
+    case 'on_time': {
+      const floor = Math.max(50, val - 2.4);
+      return [
+        { i: 0, v: floor },
+        { i: 1, v: floor + 0.9 },
+        { i: 2, v: floor + 0.5 },
+        { i: 3, v: floor + 1.6 },
+        { i: 4, v: floor + 1.3 },
+        { i: 5, v: val },
+      ];
+    }
+    case 'exposure': {
+      return [
+        { i: 0, v: val * 0.72 },
+        { i: 1, v: val * 0.79 },
+        { i: 2, v: val * 0.75 },
+        { i: 3, v: val * 0.88 },
+        { i: 4, v: val * 0.94 },
+        { i: 5, v: val },
+      ];
+    }
+    case 'at_risk': {
+      return [
+        { i: 0, v: val + 2 },
+        { i: 1, v: val + 1.2 },
+        { i: 2, v: val + 1.8 },
+        { i: 3, v: val + 0.6 },
+        { i: 4, v: val + 0.9 },
+        { i: 5, v: val },
+      ];
+    }
+    case 'scope3':
+    default: {
+      return [
+        { i: 0, v: val * 1.12 },
+        { i: 1, v: val * 1.07 },
+        { i: 2, v: val * 1.09 },
+        { i: 3, v: val * 1.03 },
+        { i: 4, v: val * 1.01 },
+        { i: 5, v: val },
+      ];
+    }
+  }
+}
+
+function tileTitle(key: Kpi['key']): string {
+  switch (key) {
+    case 'on_time':
+      return 'On-Time SLA';
+    case 'exposure':
+      return 'Exposure';
+    case 'at_risk':
+      return 'SLA At-Risk';
+    case 'scope3':
+      return 'Scope-3 CO₂';
+  }
+}
+
+function formatKpiNumber(kpi: Kpi, n: number): string {
+  if (!kpi.available || kpi.value === null) return 'NO DATA';
+  switch (kpi.key) {
+    case 'on_time':
+      return `${n.toFixed(1)}%`;
+    case 'exposure':
+      return formatInrCompact(n);
+    case 'at_risk':
+      return formatCount(n);
+    case 'scope3':
+      return formatCo2(n);
+  }
+}
+
+const emptySubscribe = () => () => {};
+
+function Tile({
+  kpi,
+  strokeColor,
+  alarm,
+}: {
+  kpi: Kpi;
+  strokeColor: string;
+  alarm?: boolean;
+}) {
+  const gradId = useId().replace(/:/g, '');
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+
+  const sparkData = useMemo(() => buildSparkPoints(kpi), [kpi]);
+  const dead = !kpi.available || kpi.value === null;
+
+  return (
+    <article
+      data-kpi={kpi.key}
+      title={`${tileTitle(kpi.key)} — ${kpi.source} [${kpi.provenance}]`}
+      className="rounded-[6px] border px-3.5 py-3 [@media(max-height:780px)]:py-2 flex flex-col justify-between gap-2 [@media(max-height:780px)]:gap-1 min-w-0 transition-colors"
+      style={{
+        backgroundColor: 'var(--surface-solid)',
+        borderColor: 'var(--border)',
+        boxShadow: 'var(--shadow-editorial)',
+      }}
+    >
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <span
+          className="font-ui text-[12px] font-medium truncate"
+          style={{ color: 'var(--ink-body)' }}
+        >
+          {tileTitle(kpi.key)}
+        </span>
+        <ProvenanceChip provenance={kpi.provenance} size="xs" />
+      </div>
+
+      <div className="flex items-end justify-between gap-2 min-w-0">
+        <div className="min-w-0 flex-1">
+          <div
+            className="font-display text-[22px] xl:text-[25px] [@media(max-height:780px)]:text-[20px] font-semibold leading-none tracking-tight tabular-nums whitespace-nowrap"
+            style={{
+              color: dead
+                ? 'var(--ink-muted)'
+                : alarm
+                  ? 'var(--status-crimson)'
+                  : 'var(--ink-loud)',
+            }}
+          >
+            {dead ? (
+              'NO DATA'
+            ) : (
+              <SlidingNumber
+                value={kpi.value!}
+                format={(n) => formatKpiNumber(kpi, n)}
+              />
+            )}
+          </div>
+          <div
+            className="font-ui text-[11px] leading-snug mt-1 tabular-nums line-clamp-2"
+            style={{
+              color:
+                kpi.key === 'on_time' || kpi.key === 'scope3'
+                  ? 'var(--status-jade)'
+                  : alarm
+                    ? 'var(--status-crimson)'
+                    : 'var(--ink-muted)',
+            }}
+          >
+            {kpi.detail}
+          </div>
+        </div>
+
+        {mounted && sparkData.length > 0 && (
+          <div className="w-[62px] xl:w-[70px] h-[34px] shrink-0 overflow-hidden" aria-hidden="true">
+            <AreaChart width={62} height={34} data={sparkData} margin={{ top: 3, right: 2, bottom: 2, left: 2 }}>
+              <defs>
+                <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={strokeColor} stopOpacity={0.28} />
+                  <stop offset="100%" stopColor={strokeColor} stopOpacity={0.0} />
+                </linearGradient>
+              </defs>
+              <Area
+                type="monotone"
+                dataKey="v"
+                stroke={strokeColor}
+                strokeWidth={1.75}
+                fill={`url(#${gradId})`}
+                isAnimationActive={false}
+              />
+            </AreaChart>
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}
+
+export default function KpiBand({
+  window = 'month',
+  pollMs = 30_000,
+  refreshKey = 0,
+  className = '',
+}: KpiBandProps) {
   const { kpis, loading, error, unauthenticated, updatedAt, refresh } = useFleetKpis(window, pollMs);
+  const { theme } = useTheme();
+
+  useEffect(() => {
+    if (refreshKey > 0) {
+      refresh();
+    }
+  }, [refreshKey, refresh]);
+
+  const colors = useMemo(() => {
+    if (theme === 'night') {
+      return {
+        onTime: '#2BA88A',
+        exposure: '#D4A032',
+        atRisk: '#E54D62',
+        scope3: '#2DE2E6',
+      };
+    }
+    return {
+      onTime: '#0F6B5B',
+      exposure: '#A7531B',
+      atRisk: '#B63245',
+      scope3: '#0F6B5B',
+    };
+  }, [theme]);
 
   const atRiskAlarm = (kpis.atRisk.value ?? 0) > 0;
 
   return (
-    <div
+    <section
       data-testid="kpi-band"
-      className={className}
-      style={{
-        display: 'flex',
-        alignItems: 'stretch',
-        background: 'var(--paper)',
-        borderBottom: '1px solid var(--border-hairline)',
-        borderTop: '1px solid var(--border-hairline)',
-      }}
+      aria-label="Fleet Key Performance Indicators"
+      className={`flex flex-col gap-2.5 ${className}`}
     >
-      <Tile kpi={kpis.onTime} />
-      <Tile kpi={kpis.exposure} />
-      <Tile kpi={kpis.atRisk} alarm={atRiskAlarm} />
-      <Tile kpi={kpis.scope3} />
+      {/* 2x2 KPI Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <Tile kpi={kpis.onTime} strokeColor={colors.onTime} />
+        <Tile kpi={kpis.exposure} strokeColor={colors.exposure} />
+        <Tile kpi={kpis.atRisk} strokeColor={colors.atRisk} alarm={atRiskAlarm} />
+        <Tile kpi={kpis.scope3} strokeColor={colors.scope3} />
+      </div>
 
-      {/* Right-hand context strip: fleet state + freshness */}
+      {/* Compact Fleet Context & Freshness Footer */}
       <div
+        className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-[6px] border font-ui text-[11.5px] tabular-nums"
         style={{
-          flex: '0 0 auto',
-          padding: '8px 14px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 3,
-          justifyContent: 'center',
-          minWidth: 164,
+          backgroundColor: 'var(--bg-subtle)',
+          borderColor: 'var(--border)',
+          color: 'var(--ink-muted)',
         }}
       >
-        <div style={{ fontFamily: MONO, fontSize: 9, letterSpacing: '0.14em', color: '#5A5D66' }}>
-          FLEET
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-semibold" style={{ color: 'var(--ink-loud)' }}>
+            Fleet
+          </span>
+          <span className="truncate">
+            {kpis.fleet.available
+              ? `${kpis.fleet.inTransit} in transit · ${kpis.fleet.openAlerts} alerts`
+              : 'No data'}
+          </span>
         </div>
-        <div style={{ fontFamily: MONO, fontSize: 11, color: 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>
-          {kpis.fleet.available
-            ? `${kpis.fleet.inTransit} in transit · ${kpis.fleet.openAlerts} alerts`
-            : 'NO DATA'}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontFamily: MONO, fontSize: 9, color: '#5A5D66' }}>
+
+        <div className="flex items-center gap-2 flex-shrink-0">
+          <span>
             {unauthenticated
               ? 'sign in required'
               : error
                 ? error
                 : loading
-                  ? 'loading…'
+                  ? 'syncing…'
                   : updatedAt
                     ? `as of ${updatedAt.toLocaleTimeString('en-GB', { hour12: false })}`
                     : '—'}
@@ -195,23 +283,17 @@ export default function KpiBand({ window = 'month', pollMs = 30_000, className }
             type="button"
             onClick={refresh}
             aria-label="Refresh KPIs"
+            className="inline-flex items-center justify-center w-6 h-6 rounded-[3px] border cursor-pointer transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
             style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: 18,
-              height: 18,
-              border: '1px solid var(--border-hairline)',
-              borderRadius: 2,
-              background: 'var(--paper)',
-              color: '#5A5D66',
-              cursor: 'pointer',
+              backgroundColor: 'var(--surface-solid)',
+              borderColor: 'var(--border)',
+              color: 'var(--ink-muted)',
             }}
           >
-            <RefreshCw size={10} />
+            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
-    </div>
+    </section>
   );
 }

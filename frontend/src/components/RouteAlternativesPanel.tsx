@@ -1,46 +1,17 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useId, useState } from 'react';
+import { Ship, Plane, Truck, Train, Package, ChevronDown, ChevronUp, RefreshCw, Lock } from 'lucide-react';
 import { formatInr, usdToInr } from '@/lib/format/inr';
 import ProvenanceBadge from './ProvenanceBadge';
+import { SlidingTabPill } from '@/components/ui/animate';
 import { apiFetch } from '@/lib/nexafreight/client';
 import { NexaHttpError } from '@/lib/nexafreight/errors';
 import { mapPlanType, mapPlanResponse, mapPlanError } from '@/lib/alternatives';
+import { authStore } from '@/store/useAuthStore';
+import type { RouteLegKPI, RoutePlanResult } from '@/types/panels';
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-
-export interface RouteLegKPI {
-  sequence: number;
-  mode: string;
-  from_locode: string;
-  to_locode: string;
-  from_node_id: number;
-  to_node_id: number;
-  departure_at: string;
-  arrival_at: string;
-  transit_h: number;
-  cost_usd: number;
-  co2_kg: number;
-  reliability: number;
-  provenance: string;
-}
-
-export interface RoutePlanResult {
-  plan_id: number | null;
-  rank: number;
-  recommended: boolean;
-  rationale: string;
-  priority: string;
-  plan_type: string;
-  total_cost_usd: number;
-  total_time_h: number;
-  total_co2_kg: number;
-  reliability_score: number;
-  risk_index: number;
-  score: number;
-  provenance: string;
-  legs: RouteLegKPI[];
-}
+export type { RouteLegKPI, RoutePlanResult };
 
 export interface RouteAlternativesPanelProps {
   shipmentId: string | null;
@@ -48,34 +19,58 @@ export interface RouteAlternativesPanelProps {
   refreshKey?: number;
   /** Whether to show the plan-type filter tabs */
   showTabs?: boolean;
+  /** Signed-in user role — POST /api/plan requires ADMIN or OPERATOR. */
+  viewerRole?: string;
 }
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
+type PlanTabValue = 'ALL' | 'INITIAL' | 'ALTERNATIVE' | 'RECOVERY';
 
-const MODE_ICON: Record<string, string> = {
-  ROAD: '🚛',
-  RAIL: '🚂',
-  SEA: '🚢',
-  AIR: '✈️',
-};
+const PLAN_TABS: { value: PlanTabValue; label: string }[] = [
+  { value: 'ALL', label: 'All' },
+  { value: 'INITIAL', label: 'Initial' },
+  { value: 'ALTERNATIVE', label: 'Alternative' },
+  { value: 'RECOVERY', label: 'Recovery' },
+];
 
 const MODE_COLOR: Record<string, string> = {
-  ROAD: 'var(--moss-positive)',
-  RAIL: 'var(--ink)',
-  SEA: 'var(--cobalt)',
-  AIR: 'var(--amber-warning)',
+  ROAD: 'var(--status-jade)',
+  RAIL: 'var(--ink-loud)',
+  SEA: 'var(--accent-primary)',
+  AIR: 'var(--accent-ochre)',
 };
 
 const PRIORITY_COLOR: Record<string, string> = {
-  CRITICAL: 'var(--oxide-risk)',
-  EXPRESS: 'var(--amber-warning)',
-  STANDARD: 'var(--text-secondary)',
-  ECONOMY: 'var(--moss-positive)',
+  CRITICAL: 'var(--status-crimson)',
+  EXPRESS: 'var(--accent-ochre)',
+  STANDARD: 'var(--ink-muted)',
+  ECONOMY: 'var(--status-jade)',
 };
+
+function ModeGlyph({ mode, className = 'w-3 h-3' }: { mode: string; className?: string }) {
+  const m = String(mode || '').toUpperCase();
+  if (m === 'SEA' || m === 'VESSEL') return <Ship className={className} />;
+  if (m === 'AIR' || m === 'FLIGHT') return <Plane className={className} />;
+  if (m === 'ROAD' || m === 'TRUCK') return <Truck className={className} />;
+  if (m === 'RAIL' || m === 'TRAIN') return <Train className={className} />;
+  return <Package className={className} />;
+}
 
 function fmtRupee(n: number | null | undefined): string {
   if (n == null) return '—';
   return formatInr(usdToInr(n));
+}
+
+export function formatRationaleInr(plan: Pick<RoutePlanResult, 'rationale' | 'total_cost_usd'>): string {
+  const raw = String(plan.rationale || '').trim();
+  if (!raw || plan.total_cost_usd == null || !Number.isFinite(plan.total_cost_usd)) return raw;
+  return raw.replace(/Cost\s*([₹$])\s*([\d,]+(?:\.\d+)?)/, (match, symbol: string, numStr: string) => {
+    const parsed = Number(numStr.replaceAll(',', ''));
+    if (!Number.isFinite(parsed)) return match;
+    // Backend planner.py formats total_cost_usd with "₹" without FX conversion.
+    const looksLikeUsd =
+      symbol === '$' || Math.abs(parsed - plan.total_cost_usd) <= Math.max(2, plan.total_cost_usd * 0.01);
+    return looksLikeUsd ? `Cost ${fmtRupee(plan.total_cost_usd)}` : match;
+  });
 }
 
 function fmtH(h: number): string {
@@ -94,27 +89,24 @@ function fmtPct(v: number): string {
 
 function ScoreBadge({ score }: { score: number }) {
   const pct = Math.round(score * 100);
-  const color = pct >= 80 ? 'var(--moss-positive)' : pct >= 60 ? 'var(--text-secondary)' : 'var(--oxide-risk)';
-  const bg = pct >= 80 ? 'rgba(62, 107, 79, 0.1)' : pct >= 60 ? 'var(--bg-subtle)' : 'rgba(180, 69, 47, 0.1)';
+  const color =
+    pct >= 80
+      ? 'var(--status-jade)'
+      : pct >= 60
+        ? 'var(--ink-muted)'
+        : 'var(--status-crimson)';
+
   return (
     <span
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-ui text-[10.5px] font-semibold tabular-nums"
       style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 3,
-        fontSize: 10,
-        fontWeight: 700,
-        fontFamily: 'var(--font-mono)',
-        fontVariantNumeric: 'tabular-nums',
-        padding: '2px 6px',
-        borderRadius: 2,
-        background: bg,
         color,
-        border: `1px solid ${color}`,
+        borderColor: color,
+        backgroundColor: 'var(--bg-subtle)',
       }}
     >
       {pct}
-      <span style={{ fontWeight: 400, opacity: 0.85 }}>score</span>
+      <span className="font-normal opacity-80">score</span>
     </span>
   );
 }
@@ -122,64 +114,35 @@ function ScoreBadge({ score }: { score: number }) {
 function LegTimeline({ legs }: { legs: RouteLegKPI[] }) {
   if (!legs.length) return null;
   return (
-    <div
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 0,
-        flexWrap: 'wrap',
-        rowGap: 4,
-        marginTop: 4,
-      }}
-    >
+    <div className="flex flex-wrap items-center gap-y-1 gap-x-1 mt-1">
       {legs.map((leg, i) => (
-        <React.Fragment key={i}>
+        <React.Fragment key={`${leg.sequence}-${i}`}>
           {i === 0 && (
             <span
-              style={{
-                fontSize: 9,
-                fontFamily: 'var(--font-mono)',
-                color: 'var(--text-secondary)',
-                marginRight: 3,
-                whiteSpace: 'nowrap',
-              }}
+              className="font-mono text-[9.5px] whitespace-nowrap"
+              style={{ color: 'var(--ink-muted)' }}
             >
               {leg.from_locode || `N${leg.from_node_id}`}
             </span>
           )}
-          <div
+          <span
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[3px] border font-mono text-[9px]"
             style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 3,
-              background: 'var(--bg-subtle)',
-              border: '1px solid var(--border-hairline)',
-              borderRadius: 2,
-              padding: '1px 5px',
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border)',
+              color: MODE_COLOR[leg.mode] ?? 'var(--ink-loud)',
             }}
             title={`${leg.mode}: ${leg.from_locode || leg.from_node_id} → ${leg.to_locode || leg.to_node_id} · ${fmtH(leg.transit_h)} · ${fmtRupee(leg.cost_usd)} · CO₂ ${fmtCO2(leg.co2_kg)}`}
           >
-            <span style={{ fontSize: 10 }}>{MODE_ICON[leg.mode] ?? '📦'}</span>
-            <span
-              style={{
-                fontSize: 8.5,
-                fontWeight: 700,
-                fontFamily: 'var(--font-mono)',
-                color: MODE_COLOR[leg.mode] ?? 'var(--ink)',
-              }}
-            >
-              {leg.mode}
+            <ModeGlyph mode={leg.mode} className="w-2.5 h-2.5" />
+            <span className="font-semibold">{leg.mode}</span>
+            <span className="tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+              {fmtH(leg.transit_h)}
             </span>
-            <span style={{ fontSize: 8.5, fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: 'var(--text-secondary)' }}>{fmtH(leg.transit_h)}</span>
-          </div>
+          </span>
           <span
-            style={{
-              fontSize: 9,
-              fontFamily: 'var(--font-mono)',
-              color: 'var(--text-secondary)',
-              marginLeft: 3,
-              whiteSpace: 'nowrap',
-            }}
+            className="font-mono text-[9.5px] whitespace-nowrap"
+            style={{ color: 'var(--ink-muted)' }}
           >
             {leg.to_locode || `N${leg.to_node_id}`}
           </span>
@@ -198,45 +161,31 @@ function PlanCard({
   expanded: boolean;
   onToggle: () => void;
 }) {
-  const priorityColor = PRIORITY_COLOR[plan.priority] ?? 'var(--text-secondary)';
+  const priorityColor = PRIORITY_COLOR[plan.priority] ?? 'var(--ink-muted)';
+
   return (
     <article
+      className="rounded-[4px] border p-2.5 transition-colors cursor-pointer"
       style={{
-        border: plan.recommended
-          ? '1px solid var(--cobalt)'
-          : '1px solid var(--border-hairline)',
-        borderRadius: 3,
-        padding: '8px 10px',
-        background: plan.recommended
-          ? 'var(--surface-bright)'
-          : 'var(--paper)',
-        cursor: 'pointer',
-        transition: 'border-color 0.15s ease',
+        backgroundColor: plan.recommended ? 'var(--surface-raised)' : 'var(--surface-solid)',
+        borderColor: plan.recommended ? 'var(--accent-primary)' : 'var(--border)',
       }}
       onClick={onToggle}
     >
-      {/* ── Card header ── */}
-      <header
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          flexWrap: 'wrap',
-        }}
-      >
-        <span style={{ fontSize: 11, fontWeight: 700, fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: 'var(--ink)', minWidth: 48 }}>
+      {/* Header */}
+      <header className="flex flex-wrap items-center gap-2">
+        <span
+          className="font-mono text-[11px] font-semibold tabular-nums inline-flex items-center gap-1.5"
+          style={{ color: 'var(--ink-loud)' }}
+        >
           #{plan.rank}
           {plan.recommended && (
             <span
+              className="text-[9px] font-semibold px-1.5 py-0.5 rounded-[3px] border"
               style={{
-                marginLeft: 5,
-                fontSize: 8.5,
-                fontWeight: 700,
-                padding: '1px 5px',
-                borderRadius: 2,
-                background: 'rgba(62, 107, 79, 0.12)',
-                border: '1px solid var(--moss-positive)',
-                color: 'var(--moss-positive)',
+                borderColor: 'var(--status-jade)',
+                color: 'var(--status-jade)',
+                backgroundColor: 'color-mix(in srgb, var(--status-jade) 10%, transparent)',
               }}
             >
               REC
@@ -244,86 +193,81 @@ function PlanCard({
           )}
         </span>
 
-        {/* Mode chain */}
-        <LegTimeline legs={plan.legs} />
-
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div className="ml-auto flex items-center gap-1.5">
           <ScoreBadge score={plan.score} />
           <span
+            className="font-mono text-[9px] font-semibold px-1.5 py-0.5 rounded-[3px] border"
             style={{
-              fontSize: 9,
-              fontFamily: 'var(--font-mono)',
-              padding: '1px 5px',
-              borderRadius: 2,
-              background: 'var(--bg-subtle)',
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border)',
               color: priorityColor,
-              border: '1px solid var(--border-hairline)',
-              fontWeight: 600,
             }}
           >
             {plan.priority}
           </span>
+          {expanded ? (
+            <ChevronUp className="w-3.5 h-3.5" style={{ color: 'var(--ink-muted)' }} />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5" style={{ color: 'var(--ink-muted)' }} />
+          )}
         </div>
       </header>
 
-      {/* ── KPI bar ── */}
-      <dl
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(4, 1fr)',
-          gap: '2px 6px',
-          fontSize: 10,
-          margin: '6px 0 0',
-          padding: 0,
-        }}
-      >
+      <LegTimeline legs={plan.legs} />
+
+      {/* KPI Strip */}
+      <dl className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1.5 mt-2 pt-2 border-t text-[10px]" style={{ borderColor: 'var(--border)' }}>
         {[
-          { label: 'Cost', value: fmtRupee(plan.total_cost_usd), color: 'var(--ink)' },
-          { label: 'Transit', value: fmtH(plan.total_time_h), color: 'var(--text-secondary)' },
-          { label: 'CO₂', value: fmtCO2(plan.total_co2_kg), color: 'var(--moss-positive)' },
-          { label: 'Reliability', value: fmtPct(plan.reliability_score), color: 'var(--cobalt)' },
+          { label: 'Cost', value: fmtRupee(plan.total_cost_usd), color: 'var(--ink-loud)' },
+          { label: 'Transit', value: fmtH(plan.total_time_h), color: 'var(--ink-body)' },
+          { label: 'CO₂', value: fmtCO2(plan.total_co2_kg), color: 'var(--status-jade)' },
+          { label: 'Reliability', value: fmtPct(plan.reliability_score), color: 'var(--accent-primary)' },
         ].map(({ label, value, color }) => (
-          <React.Fragment key={label}>
-            <dt style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-ui)' }}>{label}</dt>
-            <dd style={{ margin: 0, color, fontWeight: 700, fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}>{value}</dd>
-          </React.Fragment>
+          <div key={label} className="min-w-0">
+            <dt className="font-ui text-[9.5px]" style={{ color: 'var(--ink-muted)' }}>
+              {label}
+            </dt>
+            <dd
+              className="m-0 font-display text-[12px] font-semibold tabular-nums truncate"
+              style={{ color }}
+            >
+              {value}
+            </dd>
+          </div>
         ))}
       </dl>
 
-      {/* ── Expanded rationale + leg table ── */}
+      {/* Expandable Rationale & Leg Detail Table */}
       {expanded && (
-        <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border-hairline)' }}>
+        <div
+          className="mt-2.5 pt-2.5 border-t"
+          style={{ borderColor: 'var(--border)' }}
+          onClick={(e) => e.stopPropagation()}
+        >
           <p
-            style={{
-              fontSize: 11,
-              fontFamily: 'var(--font-ui)',
-              color: 'var(--text-secondary)',
-              margin: '0 0 8px',
-              lineHeight: 1.5,
-            }}
+            className="font-ui text-[11px] leading-relaxed mb-2.5"
+            style={{ color: 'var(--ink-body)' }}
           >
-            {plan.rationale}
+            {formatRationaleInr(plan)}
           </p>
 
-          {/* Leg detail table */}
-          <div style={{ overflowX: 'auto' }}>
-            <table
-              style={{
-                width: '100%',
-                borderCollapse: 'collapse',
-                fontSize: 9.5,
-                fontFamily: 'var(--font-mono)',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse font-mono text-[10px] tabular-nums">
               <thead>
-                <tr style={{ color: 'var(--text-secondary)', background: 'var(--bg-subtle)', borderBottom: '1px solid var(--border-hairline)' }}>
+                <tr
+                  className="border-b text-left"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--ink-muted)',
+                  }}
+                >
                   {['#', 'Mode', 'From', 'To', 'Depart', 'Arrive', 'h', 'Cost', 'CO₂', 'P(ok)', 'Prov'].map(
                     (h) => (
-                      <th key={h} style={{ textAlign: 'left', padding: '4px 4px', fontWeight: 600 }}>
+                      <th key={h} className="py-1.5 px-1.5 font-semibold whitespace-nowrap">
                         {h}
                       </th>
-                    ),
+                    )
                   )}
                 </tr>
               </thead>
@@ -331,21 +275,28 @@ function PlanCard({
                 {plan.legs.map((leg) => (
                   <tr
                     key={leg.sequence}
-                    style={{ borderBottom: '1px solid var(--border-hairline)', color: 'var(--ink)' }}
+                    className="border-b"
+                    style={{ borderColor: 'var(--border)', color: 'var(--ink-loud)' }}
                   >
-                    <td style={{ padding: '4px 4px', color: 'var(--text-secondary)' }}>{leg.sequence}</td>
-                    <td style={{ padding: '4px 4px' }}>
-                      <span style={{ color: MODE_COLOR[leg.mode] ?? 'var(--ink)', fontWeight: 600 }}>
-                        {MODE_ICON[leg.mode] ?? ''} {leg.mode}
+                    <td className="py-1.5 px-1.5" style={{ color: 'var(--ink-muted)' }}>
+                      {leg.sequence}
+                    </td>
+                    <td className="py-1.5 px-1.5 whitespace-nowrap">
+                      <span
+                        className="inline-flex items-center gap-1 font-semibold"
+                        style={{ color: MODE_COLOR[leg.mode] ?? 'var(--ink-loud)' }}
+                      >
+                        <ModeGlyph mode={leg.mode} className="w-2.5 h-2.5" />
+                        <span>{leg.mode}</span>
                       </span>
                     </td>
-                    <td style={{ padding: '4px 4px', color: 'var(--ink)', fontWeight: 600 }}>
+                    <td className="py-1.5 px-1.5 font-semibold whitespace-nowrap">
                       {leg.from_locode || `N${leg.from_node_id}`}
                     </td>
-                    <td style={{ padding: '4px 4px', color: 'var(--ink)', fontWeight: 600 }}>
+                    <td className="py-1.5 px-1.5 font-semibold whitespace-nowrap">
                       {leg.to_locode || `N${leg.to_node_id}`}
                     </td>
-                    <td style={{ padding: '4px 4px', color: 'var(--text-secondary)' }}>
+                    <td className="py-1.5 px-1.5 whitespace-nowrap" style={{ color: 'var(--ink-muted)' }}>
                       {new Date(leg.departure_at).toLocaleString(undefined, {
                         month: 'short',
                         day: 'numeric',
@@ -353,7 +304,7 @@ function PlanCard({
                         minute: '2-digit',
                       })}
                     </td>
-                    <td style={{ padding: '4px 4px', color: 'var(--text-secondary)' }}>
+                    <td className="py-1.5 px-1.5 whitespace-nowrap" style={{ color: 'var(--ink-muted)' }}>
                       {new Date(leg.arrival_at).toLocaleString(undefined, {
                         month: 'short',
                         day: 'numeric',
@@ -361,17 +312,20 @@ function PlanCard({
                         minute: '2-digit',
                       })}
                     </td>
-                    <td style={{ padding: '4px 4px', color: 'var(--text-secondary)' }}>{fmtH(leg.transit_h)}</td>
-                    <td style={{ padding: '4px 4px', color: 'var(--ink)', fontWeight: 600 }}>{fmtRupee(leg.cost_usd)}</td>
-                    <td style={{ padding: '4px 4px', color: 'var(--moss-positive)' }}>{fmtCO2(leg.co2_kg)}</td>
-                    <td style={{ padding: '4px 4px', color: 'var(--cobalt)' }}>
+                    <td className="py-1.5 px-1.5 whitespace-nowrap" style={{ color: 'var(--ink-body)' }}>
+                      {fmtH(leg.transit_h)}
+                    </td>
+                    <td className="py-1.5 px-1.5 font-semibold whitespace-nowrap">
+                      {fmtRupee(leg.cost_usd)}
+                    </td>
+                    <td className="py-1.5 px-1.5 whitespace-nowrap" style={{ color: 'var(--status-jade)' }}>
+                      {fmtCO2(leg.co2_kg)}
+                    </td>
+                    <td className="py-1.5 px-1.5 whitespace-nowrap" style={{ color: 'var(--accent-primary)' }}>
                       {fmtPct(leg.reliability)}
                     </td>
-                    <td style={{ padding: '4px 4px' }}>
-                      <ProvenanceBadge
-                        provenance={leg.provenance as 'SIMULATED' | 'DERIVED' | 'LIVE' | 'REPLAY' | 'POLICY'}
-                        size="xs"
-                      />
+                    <td className="py-1.5 px-1.5 whitespace-nowrap">
+                      <ProvenanceBadge provenance={leg.provenance} size="xs" />
                     </td>
                   </tr>
                 ))}
@@ -384,131 +338,223 @@ function PlanCard({
   );
 }
 
-// ─── Main component ───────────────────────────────────────────────────────────
+async function requestRoutePlans(
+  id: string,
+  planTypeFilter: PlanTabValue,
+  canPlan: boolean,
+  forceCompute = false
+): Promise<RoutePlanResult[]> {
+  const mappedType = mapPlanType(planTypeFilter === 'ALL' ? '' : planTypeFilter);
+  if (canPlan || forceCompute) {
+    const body = {
+      shipment_id: id,
+      ...(mappedType ? { plan_type: mappedType } : {}),
+    };
+    const data = await apiFetch<{ routes: RoutePlanResult[] }>('/api/plan', {
+      method: 'POST',
+      body,
+    });
+    return mapPlanResponse(data);
+  }
+  const data = await apiFetch<{ routes: RoutePlanResult[] }>('/api/plan', {
+    method: 'GET',
+    params: {
+      shipment_id: id,
+      ...(mappedType ? { plan_type: mappedType } : {}),
+    },
+  });
+  return mapPlanResponse(data);
+}
 
 export default function RouteAlternativesPanel({
   shipmentId,
   refreshKey = 0,
   showTabs = false,
+  viewerRole,
 }: RouteAlternativesPanelProps) {
-  const [plans, setPlans] = useState<RoutePlanResult[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const reactId = useId();
+  const [plansState, setPlansState] = useState<{
+    shipmentId: string;
+    plans: RoutePlanResult[];
+    error: string | null;
+  } | null>(null);
+  const [manualLoading, setManualLoading] = useState(false);
+  const [settledRequestKey, setSettledRequestKey] = useState<string | null>(null);
   const [expandedRank, setExpandedRank] = useState<number | null>(1);
-  const [planTypeFilter, setPlanTypeFilter] = useState<string>('');
+  const [planTypeFilter, setPlanTypeFilter] = useState<PlanTabValue>('ALL');
 
-  const fetch = useCallback(
-    async (id: string) => {
-      setLoading(true);
-      setError(null);
+  const effectiveRole = String(viewerRole ?? authStore.user?.role ?? 'VIEWER').toUpperCase();
+  const canPlan = effectiveRole === 'ADMIN' || effectiveRole === 'OPERATOR';
+
+  const requestKey = shipmentId
+    ? `${shipmentId}|${refreshKey}|${planTypeFilter}|${canPlan}`
+    : null;
+  const loading = manualLoading || Boolean(requestKey && settledRequestKey !== requestKey);
+  const plans = shipmentId && plansState?.shipmentId === shipmentId ? plansState.plans : [];
+  const error = shipmentId && plansState?.shipmentId === shipmentId ? plansState.error : null;
+
+  const fetchPlans = useCallback(
+    async (id: string, forceCompute = false) => {
+      setManualLoading(true);
       try {
-        const body = {
-          shipment_id: id,
-          ...(mapPlanType(planTypeFilter) && { plan_type: mapPlanType(planTypeFilter) })
-        };
-        const data = await apiFetch<{ routes: RoutePlanResult[] }>('/api/plan', {
-          method: 'POST',
-          body,
-        });
-        setPlans(mapPlanResponse(data));
+        const mapped = await requestRoutePlans(id, planTypeFilter, canPlan, forceCompute);
+        setPlansState({ shipmentId: id, plans: mapped, error: null });
       } catch (err) {
-        if (err instanceof NexaHttpError) {
-          setError(mapPlanError(err.status, err.message));
-        } else {
-          setError(err instanceof Error ? err.message : String(err));
-        }
+        const msg =
+          err instanceof NexaHttpError
+            ? mapPlanError(err.status, err.message)
+            : err instanceof Error
+              ? err.message
+              : String(err);
+        setPlansState((prev) => ({
+          shipmentId: id,
+          plans: prev?.shipmentId === id ? prev.plans : [],
+          error: msg,
+        }));
       } finally {
-        setLoading(false);
+        setManualLoading(false);
       }
     },
-    [planTypeFilter],
+    [planTypeFilter, canPlan]
   );
 
   useEffect(() => {
-    if (!shipmentId) {
-      setPlans([]);
-      return;
-    }
-    void fetch(shipmentId);
-  }, [shipmentId, refreshKey, fetch]);
+    if (!shipmentId || !requestKey) return;
+
+    let cancelled = false;
+    requestRoutePlans(shipmentId, planTypeFilter, canPlan)
+      .then((mapped) => {
+        if (!cancelled) {
+          setPlansState({ shipmentId, plans: mapped, error: null });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          const msg =
+            err instanceof NexaHttpError
+              ? mapPlanError(err.status, err.message)
+              : err instanceof Error
+                ? err.message
+                : String(err);
+          setPlansState((prev) => ({
+            shipmentId,
+            plans: prev?.shipmentId === shipmentId ? prev.plans : [],
+            error: msg,
+          }));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setSettledRequestKey(requestKey);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [shipmentId, requestKey, planTypeFilter, canPlan]);
 
   if (!shipmentId) return null;
 
   return (
-    <section aria-label="Route alternatives" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      {/* Header */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          justifyContent: 'space-between',
-        }}
-      >
-        <span style={{ fontSize: 12, fontWeight: 700, fontFamily: 'var(--font-ui)', color: 'var(--ink)' }}>Route Alternatives</span>
-        <ProvenanceBadge provenance="DERIVED" size="xs" title="Planner KPIs: DERIVED (computed) or SIMULATED (seeded schedules)" />
+    <section aria-label="Route alternatives" className="flex flex-col gap-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-ui text-[12px] font-semibold" style={{ color: 'var(--ink-loud)' }}>
+            Route Alternatives
+          </span>
+          <ProvenanceBadge
+            provenance="DERIVED"
+            size="xs"
+            title="Planner KPIs: DERIVED (computed) or SIMULATED (seeded schedules)"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={() => shipmentId && void fetchPlans(shipmentId, true)}
+          disabled={!canPlan || loading}
+          title={
+            canPlan
+              ? 'Recompute route alternatives (POST /api/plan)'
+              : mapPlanError(403, 'Operator or Admin role required')
+          }
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] border font-ui text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          style={{
+            backgroundColor: 'var(--surface-solid)',
+            borderColor: 'var(--border)',
+            color: canPlan ? 'var(--accent-primary)' : 'var(--ink-muted)',
+          }}
+        >
+          <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+          <span>Plan</span>
+        </button>
       </div>
 
-      {/* Tabs */}
-      {showTabs && (
-        <div style={{ display: 'flex', gap: 4 }}>
-          {['', 'INITIAL', 'ALTERNATIVE', 'RECOVERY'].map((pt) => (
-            <button
-              key={pt || 'ALL'}
-              onClick={() => setPlanTypeFilter(pt)}
-              style={{
-                fontSize: 9.5,
-                fontFamily: 'var(--font-mono)',
-                fontWeight: planTypeFilter === pt ? 700 : 500,
-                padding: '2px 8px',
-                borderRadius: 2,
-                background: planTypeFilter === pt ? 'var(--cobalt)' : 'var(--paper)',
-                border: planTypeFilter === pt ? '1px solid var(--cobalt)' : '1px solid var(--border-hairline)',
-                color: planTypeFilter === pt ? '#FFFFFF' : 'var(--text-secondary)',
-                cursor: 'pointer',
-              }}
-            >
-              {pt || 'ALL'}
-            </button>
-          ))}
+      {!canPlan && (
+        <div
+          role="note"
+          className="flex items-start gap-2 px-2.5 py-2 rounded-[4px] border font-ui text-[11px]"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border)',
+            color: 'var(--ink-muted)',
+          }}
+        >
+          <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--accent-ochre)' }} />
+          <span>
+            Read-only persisted plans. {mapPlanError(403, 'Operator or Admin role required')}
+          </span>
         </div>
       )}
 
-      {/* States */}
+      {showTabs && (
+        <div className="overflow-x-auto no-scrollbar">
+          <SlidingTabPill<PlanTabValue>
+            options={PLAN_TABS}
+            value={planTypeFilter}
+            onChange={(next) => setPlanTypeFilter(next)}
+            layoutId={`route-alt-tabs-${reactId}`}
+            size="sm"
+          />
+        </div>
+      )}
+
       {loading && (
-        <div
-          style={{
-            fontSize: 11,
-            fontFamily: 'var(--font-mono)',
-            color: 'var(--text-secondary)',
-            padding: '8px 0',
-          }}
-        >
+        <div className="font-mono text-[11px] py-2" style={{ color: 'var(--ink-muted)' }}>
           Computing route alternatives…
         </div>
       )}
 
       {error && !loading && (
-        <div role="alert" style={{ fontSize: 11, fontFamily: 'var(--font-ui)', color: 'var(--oxide-risk)' }}>
+        <div
+          role="alert"
+          className="px-3 py-2 rounded-[4px] border font-ui text-[11px]"
+          style={{
+            borderColor: 'var(--status-crimson)',
+            color: 'var(--status-crimson)',
+            backgroundColor: 'color-mix(in srgb, var(--status-crimson) 6%, transparent)',
+          }}
+        >
           {error}
         </div>
       )}
 
       {!loading && !error && plans.length === 0 && (
-        <div style={{ fontSize: 11, fontFamily: 'var(--font-ui)', color: 'var(--text-secondary)', padding: '8px 0' }}>
-          No route plans available for this shipment. Use the plan endpoint to generate alternatives.
+        <div className="font-ui text-[11px] py-2" style={{ color: 'var(--ink-muted)' }}>
+          No route plans available for this shipment.
         </div>
       )}
 
-      {/* Plan cards */}
-      {plans.map((plan) => (
-        <PlanCard
-          key={`${plan.plan_id ?? plan.rank}-${plan.plan_type}`}
-          plan={plan}
-          expanded={expandedRank === plan.rank}
-          onToggle={() => setExpandedRank((prev) => (prev === plan.rank ? null : plan.rank))}
-        />
-      ))}
+      <div className="flex flex-col gap-2">
+        {plans.map((plan) => (
+          <PlanCard
+            key={`${plan.plan_id ?? plan.rank}-${plan.plan_type}`}
+            plan={plan}
+            expanded={expandedRank === plan.rank}
+            onToggle={() => setExpandedRank((prev) => (prev === plan.rank ? null : plan.rank))}
+          />
+        ))}
+      </div>
     </section>
   );
 }

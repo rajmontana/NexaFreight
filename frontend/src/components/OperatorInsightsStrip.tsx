@@ -1,16 +1,6 @@
 'use client';
 
-/**
- * OPERATOR PULSE — control-tower micro-insights strip (bottom-right of the map).
- * Sits to the left of the AI Copilot trigger pill (left-1/2 -translate-x-1/2).
- * Three distinct reads NOT duplicated in the top KpiBand:
- *   EXCEPTIONS       open alerts, worst severity, ₹ stake    (/api/alerts?status=OPEN)
- *   DEMURRAGE · 30D  incurred this month + charged count     (/api/analytics/scorecard rows)
- *   MODAL DISPATCH   breakdown across Sea, Air, and Road     (/api/analytics/summary)
- *
- * Law: paper 0.95 cards, hairlines, mono numerals, ₹ helpers, radii 2-4.
- */
-import { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   getAlerts,
@@ -28,85 +18,67 @@ import { formatInrCompact, usdToInr } from '@/lib/format/inr';
 function withTimeout<T>(p: Promise<T>, ms = 12000): Promise<T> {
   return Promise.race([
     p,
-    new Promise<T>((_, rej) => setTimeout(() => rej(new Error('TIMEOUT — backend unreachable')), ms)),
+    new Promise<T>((_, rej) =>
+      setTimeout(() => rej(new Error('TIMEOUT — backend unreachable')), ms)
+    ),
   ]);
 }
 
-const INK = 'var(--ink)';
-const COBALT = 'var(--cobalt)';
-const HAIR = 'var(--border-hairline)';
-const MUTED = 'var(--text-secondary)';
-const GHOST = 'var(--text-secondary)';
-const GREEN = 'var(--moss-positive)';
-const AMBER = 'var(--amber-warning)';
-const RED = 'var(--oxide-risk)';
+export interface OperatorInsightsStripProps {
+  refreshKey?: number;
+  className?: string;
+}
 
-function Card({
+function InsightCard({
   label,
   value,
   sub,
   tone,
-  valueFontSize = 14,
   onClick,
 }: {
   label: string;
   value: string;
-  sub?: string;
-  tone?: string;
-  valueFontSize?: number;
-  onClick?: () => void;
+  sub: string;
+  tone: string;
+  onClick: () => void;
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
-      className="text-left transition-colors hover:border-[var(--cobalt)]"
-      style={{
-        pointerEvents: 'auto',
-        cursor: onClick ? 'pointer' : 'default',
-        background: 'rgba(246, 247, 244, 0.96)',
-        border: `1px solid ${HAIR}`,
-        borderRadius: 3,
-        padding: '7px 11px',
-        fontFamily: 'var(--font-mono)',
-        boxShadow: 'none',
-        flexShrink: 0,
-      }}
       title={`${label} — click to inspect`}
+      className="text-left rounded-[6px] border px-3 py-2.5 flex flex-col justify-between gap-1 min-w-0 w-full transition-colors cursor-pointer hover:border-[var(--accent-primary)]"
+      style={{
+        backgroundColor: 'var(--surface-solid)',
+        borderColor: 'var(--border)',
+      }}
     >
-      <div style={{ fontSize: 8.5, letterSpacing: '0.14em', color: GHOST, marginBottom: 3, whiteSpace: 'nowrap' }}>
+      <span
+        className="font-ui text-[10.5px] font-medium break-words"
+        style={{ color: 'var(--ink-muted)' }}
+      >
         {label}
-      </div>
-      <div
-        style={{
-          fontSize: valueFontSize,
-          fontWeight: 600,
-          color: tone ?? INK,
-          fontVariantNumeric: 'tabular-nums',
-          lineHeight: 1.25,
-          whiteSpace: 'nowrap',
-        }}
+      </span>
+      <span
+        className="font-mono text-[13px] font-semibold leading-snug tabular-nums break-words"
+        style={{ color: tone }}
       >
         {value}
-      </div>
-      {sub && (
-        <div
-          style={{
-            fontSize: 9,
-            color: MUTED,
-            letterSpacing: '0.04em',
-            marginTop: 2,
-            fontVariantNumeric: 'tabular-nums',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {sub}
-        </div>
-      )}
+      </span>
+      <span
+        className="font-mono text-[9.5px] leading-snug tabular-nums break-words"
+        style={{ color: 'var(--ink-muted)' }}
+      >
+        {sub}
+      </span>
     </button>
   );
 }
 
-export default function OperatorInsightsStrip() {
+export default function OperatorInsightsStrip({
+  refreshKey = 0,
+  className = '',
+}: OperatorInsightsStripProps) {
   const router = useRouter();
   const [summary, setSummary] = useState<AnalyticsSummaryResponse | null>(null);
   const [alerts, setAlerts] = useState<Alert[] | null>(null);
@@ -131,25 +103,29 @@ export default function OperatorInsightsStrip() {
     setAlertTotalCount(
       rAlerts.status === 'fulfilled'
         ? (rAlerts.value.open_count ?? rAlerts.value.total ?? rAlerts.value.alerts.length)
-        : null,
+        : null
     );
     setAlertTotalExposure(
       rAlerts.status === 'fulfilled' && rAlerts.value.total_exposure_usd != null
         ? rAlerts.value.total_exposure_usd
-        : null,
+        : null
     );
     setScore(rScore.status === 'fulfilled' ? rScore.value : null);
   }, []);
 
   useEffect(() => {
-    void load();
+    const initTimer = window.setTimeout(() => {
+      void load();
+    }, 0);
     const t = setInterval(() => {
       void load();
     }, 60_000);
-    return () => clearInterval(t);
-  }, [load]);
+    return () => {
+      window.clearTimeout(initTimer);
+      clearInterval(t);
+    };
+  }, [load, refreshKey]);
 
-  // Auth hydration race fix: retry after 1s if unauthenticated
   useEffect(() => {
     if (!unauthenticated) return;
     const retry = setTimeout(() => {
@@ -158,7 +134,6 @@ export default function OperatorInsightsStrip() {
     return () => clearTimeout(retry);
   }, [unauthenticated, load]);
 
-  // Listen for auth_success events
   useEffect(() => {
     const handler = () => {
       void load();
@@ -171,20 +146,29 @@ export default function OperatorInsightsStrip() {
 
   if (!summary && !alerts && !score) return null;
 
-  // 1. EXCEPTIONS (Alert incident count, severity & stake — links to /alerts)
+  // 1. EXCEPTIONS
   const open = alerts ?? [];
   const rank: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
-  const worstSev = open.reduce<string>((w, a) => ((rank[a.severity] ?? 0) > (rank[w] ?? 0) ? a.severity : w), '');
+  const worstSev = open.reduce<string>(
+    (w, a) => ((rank[a.severity] ?? 0) > (rank[w] ?? 0) ? a.severity : w),
+    ''
+  );
   const openCount = alertTotalCount ?? summary?.open_alerts ?? open.length;
-  const exposure = alertTotalExposure ?? open.reduce((s, a) => s + (a.financial_exposure || 0), 0);
-  const excTone = worstSev === 'CRITICAL' || worstSev === 'HIGH' ? RED : openCount ? AMBER : GREEN;
+  const exposure =
+    alertTotalExposure ?? open.reduce((s, a) => s + (a.financial_exposure || 0), 0);
+  const excTone =
+    worstSev === 'CRITICAL' || worstSev === 'HIGH'
+      ? 'var(--status-crimson)'
+      : openCount
+        ? 'var(--accent-ochre)'
+        : 'var(--status-jade)';
 
-  // 2. DEMURRAGE (Real realized container detention charges — links to /insights)
+  // 2. DEMURRAGE · 30D
   const fRows = score?.rows ?? [];
   const demRows = fRows.filter((r) => (r.demurrage_usd || 0) > 0);
   const demTotal = demRows.reduce((s, r) => s + (r.demurrage_usd || 0), 0);
 
-  // 3. MODAL DISPATCH (Breakdown across active transport modes — links to /shipments)
+  // 3. MODAL DISPATCH
   const shipList = summary?.shipments ?? [];
   let seaCount = 0;
   let airCount = 0;
@@ -200,57 +184,41 @@ export default function OperatorInsightsStrip() {
   const hasModes = seaCount + airCount + railCount + roadCount > 0;
 
   return (
-    <div
-      className="absolute bottom-4 left-1/2 -translate-x-1/2 z-[1035] hidden md:flex items-stretch gap-2 select-none"
-      style={{ pointerEvents: 'none' }}
+    <section
       aria-label="Operator pulse — live operational insights"
+      className={`grid grid-cols-1 sm:grid-cols-3 gap-2 min-w-0 ${className}`}
     >
-      <div className="flex items-center" style={{ pointerEvents: 'auto', paddingRight: 2 }}>
-        <span
-          className="flex items-center"
-          style={{
-            writingMode: 'vertical-rl',
-            transform: 'rotate(180deg)',
-            fontFamily: 'var(--font-mono)',
-            fontSize: 8.5,
-            letterSpacing: '0.22em',
-            color: GHOST,
-            borderRight: `1px solid ${HAIR}`,
-            paddingRight: 6,
-          }}
-        >
-          OPERATOR PULSE
-        </span>
-      </div>
-
-      <Card
+      <InsightCard
         label="EXCEPTIONS · OPEN"
         value={openCount ? `${openCount} OPEN` : 'CLEAR'}
         sub={
           openCount
-            ? `WORST ${worstSev || '—'} · ${formatInrCompact(usdToInr(exposure))} AT STAKE`
+            ? `${worstSev || '—'} · ${formatInrCompact(usdToInr(exposure))}`
             : 'NO OPEN ALERTS'
         }
         tone={excTone}
         onClick={() => router.push('/alerts')}
       />
 
-      <Card
+      <InsightCard
         label="DEMURRAGE · 30D"
         value={demTotal ? formatInrCompact(usdToInr(demTotal)) : '₹0'}
-        sub={demRows.length ? `${demRows.length} SHIPMENTS CHARGED` : 'NO DEMURRAGE CHARGES'}
-        tone={demTotal ? AMBER : GREEN}
+        sub={demRows.length ? `${demRows.length} charged` : 'NO DEMURRAGE'}
+        tone={demTotal ? 'var(--accent-ochre)' : 'var(--status-jade)'}
         onClick={() => router.push('/insights')}
       />
 
-      <Card
+      <InsightCard
         label="MODAL DISPATCH"
-        value={hasModes ? `${seaCount} SEA · ${airCount} AIR · ${railCount} RAIL · ${roadCount} ROAD` : `${summary?.total_shipments ?? 0} ACTIVE`}
-        sub={`${summary?.in_transit ?? 0} IN TRANSIT · ${summary?.delivered ?? 0} DELIVERED`}
-        tone={COBALT}
-        valueFontSize={12.5}
+        value={
+          hasModes
+            ? `${seaCount} SEA · ${airCount} AIR · ${railCount} RAIL · ${roadCount} ROAD`
+            : `${summary?.total_shipments ?? 0} ACTIVE`
+        }
+        sub={`${summary?.in_transit ?? 0} in transit · ${summary?.delivered ?? 0} delivered`}
+        tone="var(--accent-primary)"
         onClick={() => router.push('/shipments')}
       />
-    </div>
+    </section>
   );
 }
