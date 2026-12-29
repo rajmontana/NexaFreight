@@ -80,6 +80,45 @@ def latest_planned_arrival(shipment: Shipment) -> datetime | None:
     return max(arrivals) if arrivals else None
 
 
+def effective_dwell_days(
+    shipment: Shipment,
+    eta: datetime | None,
+    now: datetime,
+) -> int:
+    """Days elapsed past ETA for demurrage, capped on completed journeys.
+
+    - CANCELLED shipments accrue 0 dwell days.
+    - DELIVERED shipments cap the dwell clock at the latest non-REPLACED
+      leg's actual_arrival (if recorded) so completed shipments stop
+      accruing phantom demurrage as wall-clock time advances.
+    - Active shipments measure elapsed days from ETA to ``now``.
+    """
+    if eta is None:
+        return 0
+    status = str(getattr(shipment, "status", "")).upper()
+    if status == ShipmentStatus.CANCELLED:
+        return 0
+    eta_utc = eta if eta.tzinfo is not None else eta.replace(tzinfo=UTC)
+    now_utc = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    end_utc = now_utc
+    if status == ShipmentStatus.DELIVERED:
+        actuals = [
+            leg.actual_arrival
+            for leg in getattr(shipment, "legs", ())
+            if str(getattr(leg, "status", "")) != LegStatus.REPLACED
+            and getattr(leg, "actual_arrival", None) is not None
+        ]
+        if not actuals:
+            return 0
+        latest_actual = max(actuals)
+        end_utc = (
+            latest_actual
+            if latest_actual.tzinfo is not None
+            else latest_actual.replace(tzinfo=UTC)
+        )
+    return max(0, (end_utc - eta_utc).days)
+
+
 def compute_revised_eta(
     shipment: Shipment,
     estimated_delay_hours: float,

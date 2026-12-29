@@ -45,7 +45,10 @@ from nexafreight.schemas.ops import (
     ShipmentSummaryOut,
     WindowSliceOut,
 )
-from nexafreight.services.alert_engine import latest_planned_arrival
+from nexafreight.services.alert_engine import (
+    effective_dwell_days,
+    latest_planned_arrival,
+)
 from nexafreight.services.financial_engine import (
     CARBON_COST_PER_KG,
     CO2_G_PER_T_KM,
@@ -179,8 +182,8 @@ def _pending_exposure(
                     cap_pct=params.get_float("sla.penalty_cap_pct", 10.0) / 100.0,
                     days_late=days_late,
                 )
-        # Demurrage: dwell already past planned arrival
-        dwell_days = max(0, (now - eta).days)
+        # Demurrage: dwell already past planned arrival (capped for delivered shipments)
+        dwell_days = effective_dwell_days(shipment, eta, now)
         free_days = int(params.get_int("demurrage.free_days", DEMURRAGE_FREE_DAYS))
         demurrage = calculate_demurrage(
             extra_days=dwell_days,

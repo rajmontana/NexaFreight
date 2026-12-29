@@ -661,7 +661,10 @@ async def shipment_financials(
         PnlSnapshotOut,
         ShipmentFinancialsResponse,
     )
-    from nexafreight.services.alert_engine import latest_planned_arrival
+    from nexafreight.services.alert_engine import (
+        effective_dwell_days,
+        latest_planned_arrival,
+    )
     from nexafreight.services.disruption_detector import TONNES_PER_CONTAINER
     from nexafreight.services.financial_engine import (
         CARBON_COST_PER_KG,
@@ -704,7 +707,7 @@ async def shipment_financials(
                 )
 
     demurrage = 0.0
-    dwell_days = max(0, (now - eta).days) if eta is not None else 0
+    dwell_days = effective_dwell_days(shipment, eta, now)
     if dwell_days > 0:
         from nexafreight.services.financial_engine import (
             DEMURRAGE_FREE_DAYS,
@@ -715,7 +718,7 @@ async def shipment_financials(
             extra_days=dwell_days,
             free_days=int(params.get_int("demurrage.free_days", DEMURRAGE_FREE_DAYS)),
             daily_rate=params.get_float("demurrage.rate_inr_per_box_day", 5500.0)
-            / params.get_float("fx.usd_inr", 88.0),
+            / params.get_float("fx.usd_inr", 95.8),
         ) * max(1, shipment.container_count)
 
     weight_t = max(1, shipment.container_count) * TONNES_PER_CONTAINER

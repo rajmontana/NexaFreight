@@ -611,14 +611,14 @@ def _build_rationale(itinerary: ItineraryResult, weights: dict[str, float], rank
     if rank == 1:
         return (
             f"Recommended ({dominant}-optimal): {mode_str} route. "
-            f"Cost ₹{itinerary.total_cost_usd:,.0f} · "
+            f"Cost ${itinerary.total_cost_usd:,.0f} · "
             f"{itinerary.total_time_h:.0f}h · "
             f"{itinerary.total_co2_kg:.0f} kg CO₂ · "
             f"Reliability {itinerary.reliability_score:.0%}"
         )
     return (
         f"Alternative #{rank} ({mode_str}): "
-        f"Cost ₹{itinerary.total_cost_usd:,.0f} · "
+        f"Cost ${itinerary.total_cost_usd:,.0f} · "
         f"{itinerary.total_time_h:.0f}h · "
         f"{itinerary.total_co2_kg:.0f} kg CO₂"
     )
