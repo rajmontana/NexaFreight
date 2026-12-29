@@ -1,24 +1,4 @@
-/**
- * NexaFreight auth store — in-memory only.
- *
- * No Zustand in NexaFreight, so this is a minimal hand-rolled store that uses
- * React context + a module-level singleton for non-React callers.
- *
- * Security rationale (per NexaFreight project docs):
- *   JWT is held in memory only — never written to localStorage or cookies.
- *   A page reload clears the token and forces re-login.
- *   This is intentional; a persisted refresh-token flow comes later.
- *
- * Usage:
- *   // Inside a React component:
- *   const { token, user, setAuth, clearAuth } = useAuthStore()
- *
- *   // Outside React (e.g. client.ts already does this automatically):
- *   import { authStore } from '@/store/useAuthStore'
- *   authStore.setAuth(token, user)
- */
-
-'use client'
+'use client';
 
 import {
   createContext,
@@ -26,121 +6,133 @@ import {
   useState,
   useEffect,
   useCallback,
+  useRef,
   type ReactNode,
-} from 'react'
-import { setToken, clearToken } from '@/lib/nexafreight/client'
-import type { User } from '@/lib/nexafreight/types'
-
-// ─── Store shape ──────────────────────────────────────────────────────────────
+} from 'react';
+import { usePathname, useRouter } from 'next/navigation';
+import { setToken, clearToken } from '@/lib/nexafreight/client';
+import type { User } from '@/lib/nexafreight/types';
 
 export interface AuthState {
-  token: string | null
-  user: User | null
-  isAuthenticated: boolean
-  isHydrated: boolean
-  setAuth: (token: string, user: User) => void
-  clearAuth: () => void
+  token: string | null;
+  user: User | null;
+  isAuthenticated: boolean;
+  isHydrated: boolean;
+  sessionExpired: boolean;
+  setAuth: (token: string, user: User) => void;
+  clearAuth: () => void;
 }
-
-// ─── Module-level singleton (for non-React callers) ──────────────────────────
-// This stays in sync with the React context state via the setAuth/clearAuth
-// callbacks below. Non-React code (e.g. redirect logic in middleware) reads
-// this but the React tree owns the canonical state.
 
 const _singleton = {
   token: null as string | null,
   user: null as User | null,
   setAuth(token: string, user: User) {
-    this.token = token
-    this.user = user
-    setToken(token) // keep client.ts in sync
+    this.token = token;
+    this.user = user;
+    setToken(token);
     if (typeof window !== 'undefined') {
       try {
-        localStorage.setItem('nexafreight_user', JSON.stringify(user))
+        localStorage.setItem('nexafreight_user', JSON.stringify(user));
       } catch {}
     }
   },
   clearAuth() {
-    this.token = null
-    this.user = null
-    clearToken()
+    this.token = null;
+    this.user = null;
+    clearToken();
     if (typeof window !== 'undefined') {
       try {
-        localStorage.removeItem('nexafreight_user')
+        localStorage.removeItem('nexafreight_user');
       } catch {}
     }
   },
-}
+};
 
-export const authStore = _singleton
+export const authStore = _singleton;
 
-// ─── React context ────────────────────────────────────────────────────────────
-
-const AuthContext = createContext<AuthState | null>(null)
+const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [token, setTokenState] = useState<string | null>(_singleton.token)
-  const [user, setUserState] = useState<User | null>(_singleton.user)
-  const [isHydrated, setIsHydrated] = useState(false)
+  const pathname = usePathname();
+  const router = useRouter();
+  const [token, setTokenState] = useState<string | null>(_singleton.token);
+  const [user, setUserState] = useState<User | null>(_singleton.user);
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const hadActiveSessionRef = useRef(false);
 
-  // Hydrate from browser storage only on client mount (prevents SSR hydration mismatch)
   useEffect(() => {
-    // Sandboxed preview iframes (opaque origin) throw on ANY storage access —
-    // never let hydration take the whole tree down; degrade to in-memory auth.
-    try {
-      if (typeof window !== 'undefined') {
-        const storedToken =
-          sessionStorage.getItem('nexafreight_token')
-        if (storedToken) {
-          _singleton.token = storedToken
-          setToken(storedToken)
-          setTokenState(storedToken)
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      try {
+        if (typeof window !== 'undefined') {
+          const storedToken = sessionStorage.getItem('nexafreight_token');
+          if (storedToken) {
+            _singleton.token = storedToken;
+            setToken(storedToken);
+            setTokenState(storedToken);
+            hadActiveSessionRef.current = true;
+          }
+          const storedUser = localStorage.getItem('nexafreight_user');
+          if (storedUser) {
+            try {
+              const parsed = JSON.parse(storedUser);
+              _singleton.user = parsed;
+              setUserState(parsed);
+            } catch {}
+          }
         }
-        const storedUser = localStorage.getItem('nexafreight_user')
-        if (storedUser) {
-          try {
-            const parsed = JSON.parse(storedUser)
-            _singleton.user = parsed
-            setUserState(parsed)
-          } catch {}
-        }
-      }
-    } catch {}
-    setIsHydrated(true)
-  }, [])
+      } catch {}
+      setIsHydrated(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  // Listen for 401 / unauthorized events across the application
+  // Listen for 401 / unauthorized events from active sessions (SPEC §3.2)
   useEffect(() => {
     const handleUnauthorized = () => {
-      setTokenState(null)
-      setUserState(null)
-      _singleton.clearAuth()
-    }
-    window.addEventListener('nexafreight:unauthorized', handleUnauthorized)
-    return () => window.removeEventListener('nexafreight:unauthorized', handleUnauthorized)
-  }, [])
+      const hadSession = hadActiveSessionRef.current || _singleton.token !== null;
+      hadActiveSessionRef.current = false;
+      setTokenState(null);
+      setUserState(null);
+      _singleton.clearAuth();
+      setSessionExpired(hadSession);
+      if (pathname !== '/login') {
+        router.replace(hadSession ? '/login?reason=expired' : '/login');
+      }
+    };
+    window.addEventListener('nexafreight:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('nexafreight:unauthorized', handleUnauthorized);
+  }, [pathname, router]);
 
   const setAuth = useCallback((newToken: string, newUser: User) => {
-    setTokenState(newToken)
-    setUserState(newUser)
-    _singleton.setAuth(newToken, newUser)
+    hadActiveSessionRef.current = true;
+    setSessionExpired(false);
+    setTokenState(newToken);
+    setUserState(newUser);
+    _singleton.setAuth(newToken, newUser);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('nexafreight:auth_success', {
           detail: { token: newToken, user: newUser },
         })
-      )
+      );
     }
-  }, [])
+  }, []);
 
   const clearAuth = useCallback(() => {
-    setTokenState(null)
-    setUserState(null)
-    _singleton.clearAuth()
+    hadActiveSessionRef.current = false;
+    setSessionExpired(false);
+    setTokenState(null);
+    setUserState(null);
+    _singleton.clearAuth();
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('nexafreight:auth_cleared'))
+      window.dispatchEvent(new CustomEvent('nexafreight:auth_cleared'));
     }
-  }, [])
+  }, []);
 
   return (
     <AuthContext.Provider
@@ -149,24 +141,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         isAuthenticated: token !== null,
         isHydrated,
+        sessionExpired,
         setAuth,
         clearAuth,
       }}
     >
       {children}
     </AuthContext.Provider>
-  )
+  );
 }
 
-// ─── Hook ─────────────────────────────────────────────────────────────────────
-
 export function useAuthStore(): AuthState {
-  const ctx = useContext(AuthContext)
+  const ctx = useContext(AuthContext);
   if (!ctx) {
     throw new Error(
       'useAuthStore must be called inside <AuthProvider>. ' +
-      'Wrap your layout or page with <AuthProvider>.'
-    )
+        'Wrap your layout or page with <AuthProvider>.'
+    );
   }
-  return ctx
+  return ctx;
 }
