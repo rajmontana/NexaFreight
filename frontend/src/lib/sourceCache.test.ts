@@ -26,8 +26,6 @@ describe('cachedSource', () => {
     expect(calls).toBe(2);
   });
 
-  // region=all fans out to every source at once — a cold cache must not
-  // multiply into N concurrent upstream requests.
   it('collapses concurrent misses into a single upstream call', async () => {
     let calls = 0;
     const load = cachedSource<Cam>('t3', async () => {
@@ -51,7 +49,6 @@ describe('cachedSource', () => {
     expect(await load()).toEqual([cam('good')]);
     mode = 'fail';
     await new Promise((r) => setTimeout(r, 25));
-    // stale data rather than an empty layer
     expect(await load()).toEqual([cam('good')]);
   });
 

@@ -72,7 +72,7 @@ describe('deriveOnTime', () => {
   it('computes on-time over every shipment carrying an SLA verdict', () => {
     const k = deriveOnTime(slaFixture)
     expect(k.available).toBe(true)
-    expect(k.value).toBeCloseTo(50) // 2 ON_TIME of 4
+    expect(k.value).toBeCloseTo(50)
     expect(k.display).toBe('50.0%')
     expect(k.detail).toBe('2 of 4 shipments')
   })
@@ -105,7 +105,7 @@ describe('deriveExposure', () => {
   it('converts the pending estimate to rupees at the supplied rate', () => {
     const k = deriveExposure(finFixture, 'month', 100)
     expect(k.available).toBe(true)
-    expect(k.value).toBeCloseTo(100_000) // 1000 USD * 100
+    expect(k.value).toBeCloseTo(100_000)
   })
 
   it('honours the requested window', () => {
@@ -125,7 +125,7 @@ describe('deriveExposure', () => {
 describe('deriveAtRisk', () => {
   it('counts AT_RISK plus disrupted-not-yet-late', () => {
     const k = deriveAtRisk(slaFixture)
-    expect(k.value).toBe(1) // s3 only; s4 is disrupted but already LATE
+    expect(k.value).toBe(1)
     expect(k.detail).toBe('1 already breached')
   })
 

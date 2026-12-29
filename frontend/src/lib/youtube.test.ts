@@ -32,8 +32,6 @@ describe('parseYouTubeUrl', () => {
   });
 
   it('separates a live broadcast from a channel that happens to be live', () => {
-    // One path segment apart, and they mean entirely different things:
-    // /live/ID is one specific broadcast, /@handle/live is "whatever is on now".
     expect(parseYouTubeUrl('https://www.youtube.com/live/GrEEoEmmrKs')).toEqual({ kind: 'video', videoId: 'GrEEoEmmrKs' });
     expect(parseYouTubeUrl('https://www.youtube.com/@AaronPreslin/live')).toEqual({ kind: 'live-channel' });
     expect(parseYouTubeUrl('https://www.youtube.com/channel/UCabcdefghijk/live')).toEqual({ kind: 'live-channel' });
@@ -42,7 +40,6 @@ describe('parseYouTubeUrl', () => {
   });
 
   it('rejects ids that are not ids rather than passing them through', () => {
-    // These end up interpolated into a URL the browser loads.
     expect(parseYouTubeUrl('https://www.youtube.com/watch?v=../../evil')).toBeNull();
     expect(parseYouTubeUrl('https://www.youtube.com/watch?v=short')).toBeNull();
     expect(parseYouTubeUrl('https://youtu.be/way-too-long-to-be-an-id')).toBeNull();
@@ -88,10 +85,8 @@ describe('youtubeEmbedUrl', () => {
     const url = new URL(youtubeEmbedUrl('GrEEoEmmrKs'));
     expect(url.hostname).toBe('www.youtube-nocookie.com');
     expect(url.pathname).toBe('/embed/GrEEoEmmrKs');
-    // Autoplay only survives muted, and a wall of cameras must not make noise.
     expect(url.searchParams.get('mute')).toBe('1');
     expect(url.searchParams.get('autoplay')).toBe('1');
-    // Inline on iOS rather than hijacking the screen with the native player.
     expect(url.searchParams.get('playsinline')).toBe('1');
   });
 });

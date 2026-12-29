@@ -8,12 +8,9 @@ export async function GET() {
     uptime: process.uptime ? Math.round(process.uptime()) : 0,
     timestamp: new Date().toISOString(),
     endpoints: [
-      '/api/flights',
-      '/api/satellites',
-      '/api/earthquakes',
-      '/api/news',
-      '/api/gdelt',
-      '/api/markets',
+      '/api/health',
+      '/api/aircraft',
+      '/api/flight-route',
     ],
   });
 }

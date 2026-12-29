@@ -1,21 +1,3 @@
-/**
- * Headline KPI derivation — the four numbers on the control-tower band.
- *
- * Every figure here is derived from a real backend analytics payload:
- *   on-time %        ← GET /api/analytics/sla       (sla_status per shipment)
- *   financial ₹      ← GET /api/analytics/financial (undecided_total_pending_est)
- *   SLA at-risk      ← GET /api/analytics/sla       (AT_RISK + disrupted rows)
- *   Scope-3 CO2      ← GET /api/analytics/esg       (sum of kg_co2)
- *
- * These are pure functions over the response objects so they can be unit
- * tested without a network or a database.
- *
- * Provenance discipline: each KPI carries the `provenance` string reported by
- * the endpoint that produced it. Nothing is invented. When a payload is absent
- * or empty the KPI resolves to `available: false` and the tile renders "NO
- * DATA" rather than a zero that reads like a measurement.
- */
-
 import type {
   AnalyticsEsgResponse,
   AnalyticsFinancialResponse,
@@ -24,38 +6,21 @@ import type {
 } from '@/lib/nexafreight/types'
 import { usdToInr } from '@/lib/format/inr'
 
-/** A single headline figure plus the evidence needed to defend it. */
 export interface Kpi {
-  /** Machine key, stable for tests and DOM ids. */
   key: 'on_time' | 'exposure' | 'at_risk' | 'scope3'
-  /** Short operator-facing label. */
   label: string
-  /** Pre-formatted display string, or '—' when unavailable. */
   display: string
-  /** Raw numeric value (null when unavailable). Unit depends on the KPI. */
   value: number | null
-  /** Supporting line under the number — always states the denominator. */
   detail: string
-  /** Provenance reported by the source endpoint. */
   provenance: string
-  /** False when the source payload was missing/empty. */
   available: boolean
-  /** Endpoint this figure came from, shown in the tooltip for auditability. */
   source: string
 }
 
-/** Window used for the financial exposure tile. */
 export type ExposureWindow = 'day' | 'week' | 'month'
 
 const NO_DATA = '—'
 
-/**
- * On-time rate across shipments that have a settled or projected SLA verdict.
- *
- * Denominator deliberately excludes nothing: ON_TIME / (ON_TIME + AT_RISK +
- * LATE). A shipment currently AT_RISK is not yet late, but counting it out of
- * the denominator would inflate the headline, so it stays in.
- */
 export function deriveOnTime(sla: AnalyticsSlaResponse | null): Kpi {
   const base: Omit<Kpi, 'display' | 'value' | 'detail' | 'available'> = {
     key: 'on_time',
@@ -81,13 +46,6 @@ export function deriveOnTime(sla: AnalyticsSlaResponse | null): Kpi {
   }
 }
 
-/**
- * Financial exposure in ₹ — money at risk but not yet realised.
- *
- * Uses `undecided_total_pending_est` (pending SLA penalties + pending
- * demurrage) rather than realised margin: exposure is what the operator can
- * still act on. Converted from the backend's USD at the pinned fx.usd_inr.
- */
 export function deriveExposure(
   fin: AnalyticsFinancialResponse | null,
   window: ExposureWindow = 'month',
@@ -112,8 +70,6 @@ export function deriveExposure(
 
   return {
     ...base,
-    // Display is filled by the component via formatInrCompact so the number
-    // formatting stays in one place; value is the canonical rupee amount.
     display: '',
     value: inr,
     detail:
@@ -124,10 +80,6 @@ export function deriveExposure(
   }
 }
 
-/**
- * Count of shipments needing intervention now: explicitly AT_RISK, or flagged
- * as disrupted while not yet delivered late.
- */
 export function deriveAtRisk(sla: AnalyticsSlaResponse | null): Kpi {
   const base: Omit<Kpi, 'display' | 'value' | 'detail' | 'available'> = {
     key: 'at_risk',
@@ -153,12 +105,6 @@ export function deriveAtRisk(sla: AnalyticsSlaResponse | null): Kpi {
   }
 }
 
-/**
- * Scope-3 transport emissions: sum of per-shipment kg_co2 across the fleet.
- *
- * This is category 4 (upstream transport & distribution) only — it is not a
- * full Scope-3 inventory, and the tile label says so.
- */
 export function deriveScope3(esg: AnalyticsEsgResponse | null): Kpi {
   const base: Omit<Kpi, 'display' | 'value' | 'detail' | 'available'> = {
     key: 'scope3',
@@ -189,7 +135,6 @@ export function deriveScope3(esg: AnalyticsEsgResponse | null): Kpi {
   }
 }
 
-/** Fleet-state counters used by the band's right-hand context strip. */
 export interface FleetContext {
   inTransit: number
   delivered: number
@@ -220,7 +165,6 @@ export function deriveFleetContext(summary: AnalyticsSummaryResponse | null): Fl
   }
 }
 
-/** Everything the band needs, derived in one pass. */
 export interface KpiSet {
   onTime: Kpi
   exposure: Kpi

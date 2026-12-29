@@ -1,8 +1,3 @@
-/**
- * Validation-matrix helpers (Task 17). Pure logic lives here so it can be
- * unit-tested without the network; the fetch call lives in client.ts.
- */
-
 export interface ValidationCheck {
   name: string
   actual: number
@@ -28,7 +23,6 @@ export interface ValidationSummary {
   totalCount: number
   failed: ValidationCheck[]
   skips: string[]
-  /** newest first: failed rows, then the rest in original order */
   ordered: ValidationCheck[]
 }
 

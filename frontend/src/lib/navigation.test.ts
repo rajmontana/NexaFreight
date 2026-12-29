@@ -12,7 +12,6 @@ import {
   type NavStep,
 } from './navigation';
 
-// A ~1 km straight run east along a constant latitude, sparsely sampled.
 const line: [number, number][] = [
   [13.3777, 52.5163],
   [13.3850, 52.5163],
@@ -27,7 +26,6 @@ const steps: NavStep[] = [
 
 describe('distanceM', () => {
   it('measures a known short distance', () => {
-    // 0.0073° of longitude at 52.5°N is roughly 495 m
     const d = distanceM(52.5163, 13.3777, 52.5163, 13.385);
     expect(d).toBeGreaterThan(400);
     expect(d).toBeLessThan(600);
@@ -48,8 +46,6 @@ describe('cumulativeDistances', () => {
 });
 
 describe('snapToRoute', () => {
-  // The reason this projects onto segments rather than vertices: mid-segment,
-  // the nearest vertex can be hundreds of metres away while deviation is ~0.
   it('reports near-zero deviation mid-segment, far from any vertex', () => {
     const snap = snapToRoute(line, 52.5163, 13.3813);
     expect(snap.deviation).toBeLessThan(5);
@@ -57,7 +53,6 @@ describe('snapToRoute', () => {
   });
 
   it('measures perpendicular offset when off the line', () => {
-    // ~0.0009° of latitude ≈ 100 m north of the route
     const snap = snapToRoute(line, 52.5172, 13.3813);
     expect(snap.deviation).toBeGreaterThan(70);
     expect(snap.deviation).toBeLessThan(130);
@@ -76,7 +71,6 @@ describe('snapToRoute', () => {
 
 describe('computeProgress', () => {
   const along = stepPositions(line, steps);
-  const total = cumulativeDistances(line).at(-1)!;
 
   it('targets the maneuver ahead and counts down to it', () => {
     const p = computeProgress(line, steps, along, 120, { lat: 52.5163, lng: 13.3800 });

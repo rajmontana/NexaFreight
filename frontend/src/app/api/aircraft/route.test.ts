@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { shardFor, downsample, parseTrace, currentLeg, legEndpoints } from './helpers';
 import { nearestAirport } from '@/lib/airports';
+import { GET } from './route';
 
 describe('shardFor', () => {
   it('uses the last two hex characters, as readsb shards them', () => {
@@ -23,7 +24,6 @@ describe('downsample', () => {
     expect(downsample(Array.from({ length: 5000 }, (_, i) => i), 700)).toHaveLength(700);
   });
 
-  // The path has to still start and end where the aircraft did.
   it('keeps the first and last point', () => {
     const src = Array.from({ length: 1000 }, (_, i) => i);
     const out = downsample(src, 50);
@@ -38,7 +38,6 @@ describe('downsample', () => {
 });
 
 describe('parseTrace', () => {
-  // Shape of a readsb trace row: [Δt, lat, lon, alt, gs, track, flags]
   const trace = {
     icao: 'AE291A',
     r: '6043 ',
@@ -97,12 +96,11 @@ describe('currentLeg', () => {
   const air = (t: number, lat: number, alt: number) => [t, lat, 10, alt, 400, 90];
   const gnd = (t: number, lat: number) => [t, lat, 10, 'ground', 0, 90];
 
-  // A 24h trace is five or six flights; drawn whole it reads as random lines.
   it('keeps only the flight after the last real stop', () => {
     const rows = [
-      ...Array.from({ length: 5 }, (_, i) => air(i, 40 + i, 30000)),   // earlier flight
-      ...Array.from({ length: 6 }, (_, i) => gnd(10 + i, 45)),          // parked
-      ...Array.from({ length: 4 }, (_, i) => air(20 + i, 50 + i, 32000)), // current flight
+      ...Array.from({ length: 5 }, (_, i) => air(i, 40 + i, 30000)),
+      ...Array.from({ length: 6 }, (_, i) => gnd(10 + i, 45)),
+      ...Array.from({ length: 4 }, (_, i) => air(20 + i, 50 + i, 32000)),
     ];
     const leg = currentLeg(rows);
     expect(leg).toHaveLength(4);
@@ -112,7 +110,7 @@ describe('currentLeg', () => {
   it('ignores a brief ground blip rather than splitting on it', () => {
     const rows = [
       ...Array.from({ length: 4 }, (_, i) => air(i, 40 + i, 30000)),
-      gnd(10, 44),                                                     // single spurious sample
+      gnd(10, 44),
       ...Array.from({ length: 4 }, (_, i) => air(20 + i, 45 + i, 31000)),
     ];
     expect(currentLeg(rows).length).toBeGreaterThan(4);
@@ -122,7 +120,7 @@ describe('currentLeg', () => {
     const rows = [
       ...Array.from({ length: 6 }, (_, i) => gnd(i, 30)),
       ...Array.from({ length: 5 }, (_, i) => air(10 + i, 40 + i, 30000)),
-      ...Array.from({ length: 6 }, (_, i) => gnd(20 + i, 45)),          // landed, parked
+      ...Array.from({ length: 6 }, (_, i) => gnd(20 + i, 45)),
     ];
     const leg = currentLeg(rows);
     expect(leg.every((r) => r[3] !== 'ground')).toBe(true);
@@ -145,12 +143,11 @@ describe('nearestAirport', () => {
   });
 
   it('returns nothing over open ground', () => {
-    expect(nearestAirport(39.5, -99.5)).toBeNull();   // rural Kansas
-    expect(nearestAirport(0, -140)).toBeNull();        // mid-Pacific
+    expect(nearestAirport(39.5, -99.5)).toBeNull();
+    expect(nearestAirport(0, -140)).toBeNull();
   });
 
   it('does not let longitude convergence pull in a distant airport', () => {
-    // 0.5° of longitude at 60°N is ~28 km, not the ~56 km it is at the equator.
     expect(nearestAirport(59.9139, 10.7522 + 0.5, 20)).toBeNull();
   });
 
@@ -169,8 +166,6 @@ describe('legEndpoints', () => {
     expect(departure?.iata).toBe('PHX');
   });
 
-  // Coverage that begins at cruise says nothing about where the flight started;
-  // the schedule's guess is what produced lines to airports it never saw.
   it('refuses a departure when the leg was picked up in the cruise', () => {
     const { departure } = legEndpoints([PHX, OPEN, LAX], [35000, 34000, 31000], false);
     expect(departure).toBeNull();
@@ -237,8 +232,6 @@ describe('parseTrace leg trimming', () => {
   });
 });
 
-import { GET } from './route';
-
 describe('GET /api/aircraft handler auth and validation', () => {
   it('returns 401 when unauthenticated', async () => {
     const req = new Request('http://localhost:3000/api/aircraft?icao24=ae291a');
@@ -248,7 +241,7 @@ describe('GET /api/aircraft handler auth and validation', () => {
 
   it('returns 400 when authenticated but icao24 is invalid', async () => {
     const req = new Request('http://localhost:3000/api/aircraft?icao24=invalid', {
-      headers: { 'Authorization': 'Bearer test-token' },
+      headers: { Authorization: 'Bearer test-token' },
     });
     const res = await GET(req);
     expect(res.status).toBe(400);

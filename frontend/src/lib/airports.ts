@@ -1,9 +1,3 @@
-/**
- * NexaFreight — Airport Database with Dynamic Fallback
- * ~350 hardcoded airports + dynamic lookup cache for unknowns.
- * Uses ADSBDB airport API as fallback for codes not in our local DB.
- */
-
 export interface Airport {
   iata: string;
   icao: string;
@@ -14,13 +8,10 @@ export interface Airport {
   lng: number;
 }
 
-// Indexed by ICAO code (primary key for ATC/ADS-B data)
 const AIRPORTS_BY_ICAO: Record<string, Airport> = {};
-// Indexed by IATA code (fallback)
 const AIRPORTS_BY_IATA: Record<string, Airport> = {};
 
 const RAW: [string, string, string, string, string, number, number][] = [
-  // North America — US
   ['ATL','KATL','Hartsfield-Jackson','Atlanta','US',33.6367,-84.4281],
   ['LAX','KLAX','Los Angeles Intl','Los Angeles','US',33.9425,-118.4081],
   ['ORD','KORD','O\'Hare Intl','Chicago','US',41.9742,-87.9073],
@@ -89,7 +80,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['RIC','KRIC','Richmond Intl','Richmond','US',37.5052,-77.3197],
   ['ORF','KORF','Norfolk Intl','Norfolk','US',36.8946,-76.2012],
   ['MEM','KMEM','Memphis Intl','Memphis','US',35.0424,-89.9767],
-  // North America — Canada
   ['YYZ','CYYZ','Toronto Pearson','Toronto','CA',43.6777,-79.6248],
   ['YVR','CYVR','Vancouver Intl','Vancouver','CA',49.1947,-123.1790],
   ['YUL','CYUL','Montréal Trudeau','Montréal','CA',45.4706,-73.7408],
@@ -103,14 +93,12 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['YQR','CYQR','Regina Intl','Regina','CA',50.4319,-104.6658],
   ['YXU','CYXU','London Intl','London','CA',43.0336,-81.1508],
   ['YKF','CYKF','Region of Waterloo','Kitchener','CA',43.4608,-80.3786],
-  // North America — Mexico
   ['MEX','MMMX','Mexico City Intl','Mexico City','MX',19.4363,-99.0721],
   ['CUN','MMUN','Cancún Intl','Cancún','MX',21.0365,-86.8771],
   ['GDL','MMGL','Guadalajara Intl','Guadalajara','MX',20.5218,-103.3113],
   ['MTY','MMMY','Monterrey Intl','Monterrey','MX',25.7785,-100.1069],
   ['SJD','MMSD','Los Cabos','San José del Cabo','MX',23.1518,-109.7215],
   ['PVR','MMPR','Licenciado Gustavo Díaz Ordaz','Puerto Vallarta','MX',20.6801,-105.2542],
-  // Europe — UK
   ['LHR','EGLL','Heathrow','London','GB',51.4700,-0.4543],
   ['LGW','EGKK','Gatwick','London','GB',51.1481,-0.1903],
   ['STN','EGSS','Stansted','London','GB',51.8850,0.2350],
@@ -124,7 +112,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['LPL','EGGP','John Lennon','Liverpool','GB',53.3336,-2.8497],
   ['ABZ','EGPD','Aberdeen','Aberdeen','GB',57.2019,-2.1978],
   ['BFS','EGAA','Belfast Intl','Belfast','GB',54.6575,-6.2158],
-  // Europe — France
   ['CDG','LFPG','Charles de Gaulle','Paris','FR',49.0097,2.5479],
   ['ORY','LFPO','Orly','Paris','FR',48.7233,2.3794],
   ['NCE','LFMN','Nice Côte d\'Azur','Nice','FR',43.6584,7.2159],
@@ -133,7 +120,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['TLS','LFBO','Blagnac','Toulouse','FR',43.6291,1.3638],
   ['BOD','LFBD','Mérignac','Bordeaux','FR',44.8283,-0.7156],
   ['NTE','LFRS','Atlantique','Nantes','FR',47.1532,-1.6108],
-  // Europe — Germany
   ['FRA','EDDF','Frankfurt','Frankfurt','DE',50.0333,8.5706],
   ['MUC','EDDM','Munich','Munich','DE',48.3538,11.7861],
   ['BER','EDDB','Berlin Brandenburg','Berlin','DE',52.3667,13.5033],
@@ -144,13 +130,11 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['HAJ','EDDV','Hannover','Hannover','DE',52.4611,9.6850],
   ['NUE','EDDN','Nuremberg','Nuremberg','DE',49.4987,11.0669],
   ['LEJ','EDDP','Leipzig/Halle','Leipzig','DE',51.4324,12.2416],
-  // Europe — Netherlands / Belgium / Luxembourg
   ['AMS','EHAM','Schiphol','Amsterdam','NL',52.3086,4.7639],
   ['BRU','EBBR','Brussels','Brussels','BE',50.9014,4.4844],
   ['LUX','ELLX','Luxembourg','Luxembourg','LU',49.6233,6.2044],
   ['EIN','EHEH','Eindhoven','Eindhoven','NL',51.4501,5.3746],
   ['RTM','EHRD','Rotterdam The Hague','Rotterdam','NL',51.9569,4.4372],
-  // Europe — Spain / Portugal
   ['MAD','LEMD','Adolfo Suárez Madrid–Barajas','Madrid','ES',40.4936,-3.5668],
   ['BCN','LEBL','El Prat','Barcelona','ES',41.2971,2.0785],
   ['AGP','LEMG','Málaga','Málaga','ES',36.6749,-4.4991],
@@ -164,7 +148,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['LIS','LPPT','Humberto Delgado','Lisbon','PT',38.7756,-9.1354],
   ['OPO','LPPR','Francisco Sá Carneiro','Porto','PT',41.2481,-8.6814],
   ['FAO','LPFR','Faro','Faro','PT',37.0144,-7.9659],
-  // Europe — Italy
   ['FCO','LIRF','Fiumicino','Rome','IT',41.8003,12.2389],
   ['MXP','LIMC','Malpensa','Milan','IT',45.6306,8.7281],
   ['VCE','LIPZ','Marco Polo','Venice','IT',45.5053,12.3519],
@@ -176,7 +159,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['FLR','LIRQ','Peretola','Florence','IT',43.8100,11.2051],
   ['PSA','LIRP','Galileo Galilei','Pisa','IT',43.6839,10.3927],
   ['TRN','LIMF','Caselle','Turin','IT',45.2008,7.6496],
-  // Europe — Scandinavia
   ['CPH','EKCH','Copenhagen','Copenhagen','DK',55.6181,12.6560],
   ['ARN','ESSA','Arlanda','Stockholm','SE',59.6519,17.9186],
   ['OSL','ENGM','Gardermoen','Oslo','NO',60.1939,11.1004],
@@ -185,7 +167,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['GOT','ESGG','Landvetter','Gothenburg','SE',57.6628,12.2798],
   ['TRD','ENVA','Trondheim Værnes','Trondheim','NO',63.4578,10.9240],
   ['SVG','ENZV','Stavanger Sola','Stavanger','NO',58.8767,5.6378],
-  // Europe — Eastern
   ['WAW','EPWA','Chopin','Warsaw','PL',52.1657,20.9671],
   ['KRK','EPKK','John Paul II','Kraków','PL',50.0777,19.7848],
   ['GDN','EPGD','Lech Wałęsa','Gdańsk','PL',54.3776,18.4662],
@@ -203,7 +184,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['LJU','LJLJ','Jože Pučnik','Ljubljana','SI',46.2237,14.4576],
   ['SKP','LWSK','Alexander the Great','Skopje','MK',41.9616,21.6214],
   ['TIA','LATI','Nënë Tereza','Tirana','AL',41.4147,19.7206],
-  // Europe — Greece / Turkey
   ['ATH','LGAV','Eleftherios Venizelos','Athens','GR',37.9364,23.9445],
   ['SKG','LGTS','Makedonia','Thessaloniki','GR',40.5197,22.9709],
   ['HER','LGIR','Heraklion','Heraklion','GR',35.3397,25.1802],
@@ -216,11 +196,9 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['ADB','LTBJ','Adnan Menderes','Izmir','TR',38.2924,27.1570],
   ['ESB','LTAC','Esenboğa','Ankara','TR',40.1281,32.9951],
   ['DLM','LTBS','Dalaman','Dalaman','TR',36.7131,28.7925],
-  // Europe — Ireland
   ['DUB','EIDW','Dublin','Dublin','IE',53.4213,-6.2700],
   ['SNN','EINN','Shannon','Shannon','IE',52.7020,-8.9248],
   ['ORK','EICK','Cork','Cork','IE',51.8413,-8.4912],
-  // Middle East
   ['DXB','OMDB','Dubai Intl','Dubai','AE',25.2528,55.3644],
   ['AUH','OMAA','Abu Dhabi Intl','Abu Dhabi','AE',24.4330,54.6511],
   ['SHJ','OMSJ','Sharjah Intl','Sharjah','AE',25.3286,55.5172],
@@ -236,7 +214,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['KWI','OKBK','Kuwait Intl','Kuwait City','KW',29.2266,47.9689],
   ['BGW','ORBI','Baghdad Intl','Baghdad','IQ',33.2625,44.2346],
   ['IKA','OIIE','Imam Khomeini','Tehran','IR',35.4161,51.1522],
-  // South Asia
   ['DEL','VIDP','Indira Gandhi','Delhi','IN',28.5562,77.1000],
   ['BOM','VABB','Chhatrapati Shivaji','Mumbai','IN',19.0896,72.8656],
   ['BLR','VOBL','Kempegowda','Bengaluru','IN',13.1986,77.7066],
@@ -255,7 +232,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['KHI','OPKC','Jinnah Intl','Karachi','PK',24.9065,67.1609],
   ['LHE','OPLA','Allama Iqbal','Lahore','PK',31.5216,74.4036],
   ['MLE','VRMM','Velana Intl','Malé','MV',4.1918,73.5291],
-  // East Asia
   ['PEK','ZBAA','Beijing Capital','Beijing','CN',40.0799,116.6031],
   ['PKX','ZBAD','Beijing Daxing','Beijing','CN',39.5098,116.4105],
   ['PVG','ZSPD','Shanghai Pudong','Shanghai','CN',31.1434,121.8052],
@@ -287,7 +263,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['TPE','RCTP','Taiwan Taoyuan','Taipei','TW',25.0777,121.2325],
   ['TSA','RCSS','Songshan','Taipei','TW',25.0694,121.5517],
   ['ULN','ZMUB','Chinggis Khaan','Ulaanbaatar','MN',47.8431,106.7667],
-  // Southeast Asia
   ['SIN','WSSS','Changi','Singapore','SG',1.3502,103.9940],
   ['BKK','VTBS','Suvarnabhumi','Bangkok','TH',13.6900,100.7501],
   ['DMK','VTBD','Don Mueang','Bangkok','TH',13.9126,100.6068],
@@ -308,7 +283,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['PNH','VDPP','Phnom Penh','Phnom Penh','KH',11.5466,104.8442],
   ['REP','VDSR','Siem Reap','Siem Reap','KH',13.4107,103.8128],
   ['VTE','VLVT','Wattay','Vientiane','LA',17.9884,102.5633],
-  // Oceania
   ['SYD','YSSY','Kingsford Smith','Sydney','AU',-33.9399,151.1753],
   ['MEL','YMML','Tullamarine','Melbourne','AU',-37.6733,144.8433],
   ['BNE','YBBN','Brisbane','Brisbane','AU',-27.3842,153.1175],
@@ -324,7 +298,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['NAN','NFFN','Nadi','Nadi','FJ',-17.7554,177.4437],
   ['PPT','NTAA','Faa\'a','Papeete','PF',-17.5537,-149.6064],
   ['NOU','NWWW','La Tontouta','Nouméa','NC',-22.0146,166.2160],
-  // Africa
   ['JNB','FAOR','O R Tambo','Johannesburg','ZA',-26.1392,28.2460],
   ['CPT','FACT','Cape Town Intl','Cape Town','ZA',-33.9649,18.6017],
   ['DUR','FALE','King Shaka','Durban','ZA',-29.6144,31.1197],
@@ -350,7 +323,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['WDH','FYWH','Hosea Kutako','Windhoek','NA',-22.4799,17.4709],
   ['TNR','FMMI','Ivato','Antananarivo','MG',-18.7969,47.4789],
   ['MRU','FIMP','Sir Seewoosagur Ramgoolam','Mauritius','MU',-20.4302,57.6836],
-  // South America
   ['GRU','SBGR','Guarulhos','São Paulo','BR',-23.4356,-46.4731],
   ['GIG','SBGL','Galeão','Rio de Janeiro','BR',-22.8100,-43.2506],
   ['BSB','SBBR','Brasília','Brasília','BR',-15.8711,-47.9186],
@@ -377,7 +349,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['MVD','SUMU','Carrasco','Montevideo','UY',-34.8384,-56.0308],
   ['ASU','SGAS','Silvio Pettirossi','Asunción','PY',-25.2400,-57.5200],
   ['VVI','SLVR','Viru Viru','Santa Cruz','BO',-17.6448,-63.1354],
-  // Central America / Caribbean
   ['SJO','MROC','Juan Santamaría','San José','CR',9.9939,-84.2088],
   ['SJU','TJSJ','Luis Muñoz Marín','San Juan','PR',18.4394,-66.0018],
   ['NAS','MYNN','Lynden Pindling','Nassau','BS',25.0390,-77.4662],
@@ -396,7 +367,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['SXM','TNCM','Princess Juliana','St Maarten','SX',18.0410,-63.1089],
   ['POS','TTPP','Piarco','Port of Spain','TT',10.5953,-61.3372],
   ['BGI','TBPB','Grantley Adams','Bridgetown','BB',13.0746,-59.4925],
-  // Central Asia / Caucasus
   ['TBS','UGTB','Shota Rustaveli','Tbilisi','GE',41.6692,44.9547],
   ['GYD','UBBB','Heydar Aliyev','Baku','AZ',40.4675,50.0467],
   ['EVN','UDYZ','Zvartnots','Yerevan','AM',40.1473,44.3959],
@@ -406,7 +376,6 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['FRU','UAFM','Manas','Bishkek','KG',43.0613,74.4774],
   ['DYU','UTDD','Dushanbe','Dushanbe','TJ',38.5433,68.8250],
   ['ASB','UTAA','Oguz Han','Ashgabat','TM',37.9868,58.3610],
-  // Russia
   ['SVO','UUEE','Sheremetyevo','Moscow','RU',55.9726,37.4146],
   ['DME','UUDD','Domodedovo','Moscow','RU',55.4088,37.9063],
   ['VKO','UUWW','Vnukovo','Moscow','RU',55.5915,37.2615],
@@ -420,32 +389,23 @@ const RAW: [string, string, string, string, string, number, number][] = [
   ['IKT','UIII','Irkutsk','Irkutsk','RU',52.2680,104.3889],
 ];
 
-// Build indexes
 for (const [iata, icao, name, city, country, lat, lng] of RAW) {
   const ap: Airport = { iata, icao, name, city, country, lat, lng };
   AIRPORTS_BY_ICAO[icao] = ap;
-  // Only index IATA if not already taken (handles duplicate IATA codes)
   if (!AIRPORTS_BY_IATA[iata]) {
     AIRPORTS_BY_IATA[iata] = ap;
   }
 }
 
-// ── Dynamic lookup cache (for airports not in our local DB) ──
 const dynamicCache = new Map<string, Airport | null>();
-const DYNAMIC_CACHE_TTL = 24 * 60 * 60 * 1000; // 24 hours
+const DYNAMIC_CACHE_TTL = 24 * 60 * 60 * 1000;
 const dynamicCacheTimes = new Map<string, number>();
 
-/**
- * Look up an airport by ICAO or IATA code.
- * Returns null if not found in local database.
- */
 export function lookupAirport(code: string): Airport | null {
   if (!code) return null;
   const upper = code.toUpperCase().trim();
-  // Check local DB first
   const local = AIRPORTS_BY_ICAO[upper] || AIRPORTS_BY_IATA[upper];
   if (local) return local;
-  // Check dynamic cache
   const cached = dynamicCache.get(upper);
   if (cached !== undefined) {
     const ts = dynamicCacheTimes.get(upper) || 0;
@@ -454,31 +414,21 @@ export function lookupAirport(code: string): Airport | null {
   return null;
 }
 
-/**
- * Look up an airport, falling back to ADSBDB API if not in local DB.
- * This is async and should be used in API routes.
- */
 export async function lookupAirportAsync(code: string): Promise<Airport | null> {
   if (!code) return null;
   const upper = code.toUpperCase().trim();
 
-  // Check local DB
   const local = AIRPORTS_BY_ICAO[upper] || AIRPORTS_BY_IATA[upper];
   if (local) return local;
 
-  // Check dynamic cache
   const cached = dynamicCache.get(upper);
   if (cached !== undefined) {
     const ts = dynamicCacheTimes.get(upper) || 0;
     if (Date.now() - ts < DYNAMIC_CACHE_TTL) return cached;
   }
 
-  // Try ADSBDB airport API
   try {
-    const isICAO = upper.length === 4;
-    const url = isICAO
-      ? `https://api.adsbdb.com/v0/airport/${upper}`
-      : `https://api.adsbdb.com/v0/airport/${upper}`;
+    const url = `https://api.adsbdb.com/v0/airport/${upper}`;
     const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
     if (res.ok) {
       const data = await res.json();
@@ -493,10 +443,8 @@ export async function lookupAirportAsync(code: string): Promise<Airport | null> 
           lat: parseFloat(ap.latitude),
           lng: parseFloat(ap.longitude),
         };
-        // Cache the result
         dynamicCache.set(upper, airport);
         dynamicCacheTimes.set(upper, Date.now());
-        // Also cache by the other code if available
         if (airport.icao && airport.icao !== upper) {
           dynamicCache.set(airport.icao, airport);
           dynamicCacheTimes.set(airport.icao, Date.now());
@@ -509,35 +457,22 @@ export async function lookupAirportAsync(code: string): Promise<Airport | null> 
       }
     }
   } catch {
-    // Silently fail — we'll return null
+    // Return null cleanly
   }
 
-  // Cache the miss to avoid repeated lookups
   dynamicCache.set(upper, null);
   dynamicCacheTimes.set(upper, Date.now());
   return null;
 }
 
-/**
- * Get all airports (for debugging/lookup).
- */
 export function getAllAirports(): Airport[] {
   return Object.values(AIRPORTS_BY_ICAO);
 }
 
-/**
- * The airport closest to a position, or null if none is within `maxKm`.
- *
- * Used to name the airport a flown leg actually started from. Schedule data is
- * keyed by callsign and routinely returns a different leg of the aircraft's
- * day, so the departure is read back off the track instead of trusted.
- */
 export function nearestAirport(lat: number, lng: number, maxKm = 25): Airport | null {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
   let best: Airport | null = null;
   let bestKm = maxKm;
-  // A degree of longitude shrinks toward the poles; without this an airport
-  // 25 km away at 60°N measures as 12 km and the wrong one wins.
   const lngScale = Math.cos((lat * Math.PI) / 180);
   for (const ap of Object.values(AIRPORTS_BY_ICAO)) {
     const dy = (ap.lat - lat) * 111.32;

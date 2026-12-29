@@ -2,12 +2,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
   setToken,
   clearToken,
-  hasToken,
   getPorts,
   getAllRoutes,
   getShipmentDetail,
   getShipmentRoute,
-  getShipments,
   nexaClient,
 } from './client'
 import { NexaHttpError } from './errors'
@@ -230,7 +228,6 @@ describe('NexaFreight Client — Phase 2 endpoints', () => {
     global.fetch = vi.fn().mockRejectedValue(new Error('Network gateway failure'))
 
     await expect(getPorts()).rejects.toThrow()
-    // Exactly 1 fetch call was attempted: no retry-to-fallback loop
     expect(global.fetch).toHaveBeenCalledTimes(1)
   })
 
@@ -242,7 +239,7 @@ describe('NexaFreight Client — Phase 2 endpoints', () => {
     } as Response)
 
     await getPorts()
-    const calledUrl = (global.fetch as any).mock.calls[0][0] as string
+    const calledUrl = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][0] as string
     expect(calledUrl).not.toContain('localhost:8000')
   })
 })

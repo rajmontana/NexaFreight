@@ -1,4 +1,6 @@
-import type { RoutePlanResult } from '@/components/RouteAlternativesPanel';
+import type { RoutePlanResult } from '@/types/panels';
+
+export type { RoutePlanResult, RouteLegKPI } from '@/types/panels';
 
 export function mapPlanType(tab: string): string | undefined {
   return tab || undefined;

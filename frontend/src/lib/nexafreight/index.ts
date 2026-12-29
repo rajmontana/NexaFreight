@@ -1,11 +1,3 @@
-/**
- * NexaFreight client library — public exports
- *
- * Import from here rather than the individual modules:
- *   import { nexaClient, NexaHttpError, type ShipmentListItem } from '@/lib/nexafreight'
- */
-
-// Types
 export type {
   UserRole,
   TransportMode,
@@ -31,6 +23,8 @@ export type {
   PortFeature,
   PortFeatureCollection,
   PortFeatureProperties,
+  WarehouseFeatureProperties,
+  WarehouseFeatureCollection,
   RouteQuality,
   GeoJSONGeometry,
   RouteFeature,
@@ -49,38 +43,6 @@ export type {
   DemandForecastResponse,
   ForecastUnavailable,
   MLErrorResponse,
-} from './types'
-
-// Errors
-export { NexaError, NexaHttpError, NexaNetworkError } from './errors'
-
-// Client functions + convenience namespace
-export {
-  setToken,
-  clearToken,
-  getToken,
-  hasToken,
-  BASE_URL,
-  login,
-  getCurrentUser,
-  getShipments,
-  getShipmentDetail,
-  getShipmentRoute,
-  getPorts,
-  getWarehouses,
-  getAllRoutes,
-  getPositionsSnapshot,
-  getFeedHealth,
-  getDelayPrediction,
-  getEtaPrediction,
-  getDemandForecast,
-  nexaClient,
-  type GetShipmentsParams,
-} from './client'
-
-
-// Phase 10-12 operational types (Definitive Plan)
-export type {
   AlertSeverity,
   AlertStatus,
   DisruptionType,
@@ -115,7 +77,29 @@ export type {
   CopilotAskResponse,
 } from './types'
 
+export { NexaError, NexaHttpError, NexaNetworkError } from './errors'
+
 export {
+  apiFetch,
+  setToken,
+  clearToken,
+  getToken,
+  hasToken,
+  BASE_URL,
+  resolveApiUrl,
+  login,
+  getCurrentUser,
+  getShipments,
+  getShipmentDetail,
+  getShipmentRoute,
+  getPorts,
+  getWarehouses,
+  getAllRoutes,
+  getPositionsSnapshot,
+  getFeedHealth,
+  getDelayPrediction,
+  getEtaPrediction,
+  getDemandForecast,
   getAlerts,
   getAlert,
   acknowledgeAlert,
@@ -133,4 +117,8 @@ export {
   askCopilot,
   getShipmentPrediction,
   getShipmentFinancials,
+  getValidationMatrix,
+  nexaClient,
+  type GetShipmentsParams,
+  type ValidationMatrixResponse,
 } from './client'

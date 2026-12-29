@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mapPlanType, mapPlanResponse, mapPlanError } from './alternatives';
-import type { RoutePlanResult } from '@/components/RouteAlternativesPanel';
+import { mapPlanType, mapPlanResponse, mapPlanError, type RoutePlanResult } from './alternatives';
 
 describe('alternatives', () => {
   it('tab mapping: ALL -> omitted, others -> as-is', () => {
@@ -53,7 +52,7 @@ describe('alternatives', () => {
         }
       ]
     };
-    
+
     const res = mapPlanResponse({ routes: [fixture] });
     expect(res).toHaveLength(1);
     expect(res[0].recommended).toBe(true);

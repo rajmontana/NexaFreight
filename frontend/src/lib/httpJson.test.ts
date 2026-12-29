@@ -27,7 +27,6 @@ describe('httpConditional', () => {
     expect(first.changed).toBe(true);
     expect(first.body).toBeTruthy();
     expect(first.body!).toContain('abuse.ch URLhaus');
-    // One of the two must come back, or there is nothing to revalidate with.
     expect(first.etag ?? first.lastModified).toBeTruthy();
 
     const second = await httpConditional(RECENT_CSV, {
@@ -39,7 +38,6 @@ describe('httpConditional', () => {
 
     expect(second.changed).toBe(false);
     expect(second.body).toBeNull();
-    // Validators survive a 304 so the next poll can still revalidate.
     expect(second.etag ?? second.lastModified).toBeTruthy();
   });
 
