@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { buildDossierCards } from './DossierHeaderCards';
 import { splitVerdict, sourceLabel } from './CopilotVerdictCard';
+import { matchesShipmentSearch } from './ShipmentManifestView';
+import { mapPlanError } from '@/lib/alternatives';
 
 describe('buildDossierCards', () => {
   const base = {
@@ -110,7 +112,7 @@ describe('buildDossierCards', () => {
 describe('splitVerdict', () => {
   it('splits on the first sentence', () => {
     const { verdict, basis } = splitVerdict(
-      'This shipment will breach its SLA. Vessel is 4 days behind schedule at Jebel Ali.',
+      'This shipment will breach its SLA. Vessel is 4 days behind schedule at Jebel Ali.'
     );
     expect(verdict).toBe('This shipment will breach its SLA.');
     expect(basis).toBe('Vessel is 4 days behind schedule at Jebel Ali.');
@@ -165,5 +167,41 @@ describe('sourceLabel', () => {
 
   it('does not crash on an absent source', () => {
     expect(sourceLabel(undefined as unknown as string).text).toBe('UNKNOWN');
+  });
+});
+
+describe('matchesShipmentSearch', () => {
+  const sample = {
+    id: '8492a10c-1234-4abc-9def-000000000001',
+    origin: 'INNSA',
+    destination: 'NLRTM',
+    mode: 'SEA' as const,
+    status: 'IN_TRANSIT' as const,
+    strictest_sla_deadline: null,
+    revised_eta: null,
+  };
+
+  it('matches by waybill ID prefix and raw UUID', () => {
+    expect(matchesShipmentSearch(sample, 'NF-8492A10C')).toBe(true);
+    expect(matchesShipmentSearch(sample, '8492a10c')).toBe(true);
+  });
+
+  it('matches by UN/LOCODE origin or destination', () => {
+    expect(matchesShipmentSearch(sample, 'innsa')).toBe(true);
+    expect(matchesShipmentSearch(sample, 'NLRTM')).toBe(true);
+  });
+
+  it('matches by mapped city name', () => {
+    expect(matchesShipmentSearch(sample, 'Mumbai')).toBe(true);
+    expect(matchesShipmentSearch(sample, 'rotterdam')).toBe(true);
+    expect(matchesShipmentSearch(sample, 'Singapore')).toBe(false);
+  });
+});
+
+describe('mapPlanError role gating', () => {
+  it('returns clear operator-role guidance for 401/403 responses', () => {
+    expect(mapPlanError(403, 'Forbidden')).toContain('operator role');
+    expect(mapPlanError(401, 'Unauthorized')).toContain('operator role');
+    expect(mapPlanError(500, 'Server error')).toBe('Server error');
   });
 });
