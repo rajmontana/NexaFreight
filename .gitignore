@@ -48,7 +48,8 @@ archive/scratch_*.txt
 **/Daily_Port_Activity_Data_and_Trade_Estimates.csv
 **/data/raw/port_activity/*.csv
 
-data/
+/data/
+backend/data/
 *.db
 
 # Local backend env files with dev secrets
