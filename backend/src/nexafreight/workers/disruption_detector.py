@@ -106,7 +106,7 @@ def _progress_along_polyline(
         return None
     seg_lengths = [
         _haversine_km(lat1, lon1, lat2, lon2)
-        for (lon1, lat1), (lon2, lat2) in zip(coords, coords[1:])
+        for (lon1, lat1), (lon2, lat2) in zip(coords, coords[1:], strict=False)
     ]
     total_km = sum(seg_lengths)
     if not math.isfinite(total_km) or total_km <= 0.0:
@@ -117,7 +117,7 @@ def _progress_along_polyline(
     cum_km = 0.0
     ref_cos = math.cos(math.radians(lat))
 
-    for (lon1, lat1), (lon2, lat2), seg_km in zip(coords, coords[1:], seg_lengths):
+    for (lon1, lat1), (lon2, lat2), seg_km in zip(coords, coords[1:], seg_lengths, strict=False):
         dx = (lon2 - lon1) * ref_cos
         dy = lat2 - lat1
         seg_sq = dx * dx + dy * dy
@@ -138,11 +138,21 @@ def _progress_along_polyline(
     return max(0.0, min(1.0, best_along_km / total_km))
 
 
-async def _compute_progress_from_position(session, leg: Leg) -> float | None:
-    """Compute actual progress [0, 1] from the latest PositionReport for ``leg``.
+_POSITION_MAX_AGE_HOURS = 6.0
 
-    Returns None when no PositionReport telemetry exists or coordinates are
-    insufficient to compute a valid progress fraction (never fabricates 0.0).
+
+async def _compute_progress_from_position(
+    session,
+    leg: Leg,
+    *,
+    now: datetime | None = None,
+    max_age_hours: float = _POSITION_MAX_AGE_HOURS,
+) -> float | None:
+    """Compute actual progress [0, 1] from the latest fresh PositionReport for ``leg``.
+
+    Returns None when no PositionReport telemetry exists, the latest report is
+    older than ``max_age_hours``, or coordinates are insufficient (never
+    fabricates 0.0).
     """
     report = (
         await session.execute(
@@ -154,6 +164,16 @@ async def _compute_progress_from_position(session, leg: Leg) -> float | None:
     ).scalars().first()
     if report is None:
         return None
+
+    if now is not None and report.reported_at is not None and max_age_hours > 0:
+        ref_now = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+        rep_at = (
+            report.reported_at
+            if report.reported_at.tzinfo is not None
+            else report.reported_at.replace(tzinfo=UTC)
+        )
+        if (ref_now - rep_at).total_seconds() > max_age_hours * 3600.0:
+            return None
 
     lat = report.latitude
     lon = report.longitude
@@ -278,19 +298,38 @@ async def check_vessel_delays(session, now=None, *, progress_fn=None) -> dict:
 
     created = 0
     ontrack = 0
+    skipped = 0
+    ref_now = now if now is not None else datetime.now(UTC)
     for leg in live_legs:
         if progress_fn is not None:
             actual_progress = progress_fn(leg)
         else:
-            actual_progress = await _compute_progress_from_position(session, leg)
+            actual_progress = await _compute_progress_from_position(
+                session, leg, now=ref_now
+            )
         if actual_progress is None:
             ontrack += 1
             continue
         candidate: DetectionCandidate | None = await check_vessel_delay(
-            session, leg.id, actual_progress, now=now
+            session, leg.id, actual_progress, now=ref_now
         )
         if candidate is None:
             ontrack += 1
+            continue
+
+        # Idempotent: avoid inserting duplicate ACTIVE VESSEL_DELAY alerts every sweep.
+        existing = (
+            await session.execute(
+                select(Disruption).where(
+                    Disruption.shipment_id == candidate.shipment_id,
+                    Disruption.leg_id == candidate.leg_id,
+                    Disruption.disruption_type == DisruptionType.VESSEL_DELAY,
+                    Disruption.status == DisruptionStatus.ACTIVE,
+                )
+            )
+        ).scalars().first()
+        if existing is not None:
+            skipped += 1
             continue
 
         disruption = Disruption(
@@ -314,6 +353,7 @@ async def check_vessel_delays(session, now=None, *, progress_fn=None) -> dict:
         "legs_scanned": len(live_legs),
         "on_track": ontrack,
         "alerts_created": created,
+        "skipped": skipped,
     }
     logger.info("Vessel-delay scan complete: %s", summary)
     return summary

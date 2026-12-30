@@ -13,6 +13,12 @@ jobs:
     name: POST /internal/nightly
     runs-on: ubuntu-latest
     steps:
+      - name: Warm up backend service (handles free-tier cold start)
+        env:
+          NEXA_NIGHTLY_URL: ${{ secrets.NEXA_NIGHTLY_URL }}
+        run: |
+          curl -fsS --max-time 120 --retry 3 --retry-delay 10 "$NEXA_NIGHTLY_URL/healthz" > /dev/null || echo "::warning::healthz warm-up returned non-zero; proceeding"
+
       - name: Compute timestamp and HMAC signature
         env:
           NEXA_NIGHTLY_SECRET: ${{ secrets.NEXA_NIGHTLY_SECRET }}

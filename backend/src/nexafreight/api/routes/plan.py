@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -19,7 +20,7 @@ from nexafreight.database import get_db_session
 from nexafreight.dependencies import get_current_user
 from nexafreight.enums import PlanType, ShipmentPriority, UserRole
 from nexafreight.models import Shipment, User
-from nexafreight.models.route_plan import RouteLegRecord, RoutePlanRecord
+from nexafreight.models.route_plan import RoutePlanRecord
 from nexafreight.services.planner import ItineraryResult, get_planner
 
 router = APIRouter()
@@ -155,8 +156,8 @@ def _record_to_out(plan: RoutePlanRecord) -> RoutePlanOut:
 @router.post("", response_model=PlanResponse, summary="Generate ranked route plans for a shipment")
 async def create_route_plan(
     body: PlanRequest,
-    db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user),
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> PlanResponse:
     """Generate (and persist) ranked multimodal route alternatives for a shipment.
 
@@ -173,13 +174,13 @@ async def create_route_plan(
     # Validate priority and plan_type
     try:
         priority = ShipmentPriority(body.priority.upper())
-    except ValueError:
-        raise HTTPException(status_code=422, detail=f"Invalid priority: {body.priority}")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid priority: {body.priority}") from exc
 
     try:
         plan_type = PlanType(body.plan_type.upper())
-    except ValueError:
-        raise HTTPException(status_code=422, detail=f"Invalid plan_type: {body.plan_type}")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid plan_type: {body.plan_type}") from exc
 
     # Load shipment to resolve origin/dest locodes
     shipment = (
@@ -230,10 +231,10 @@ async def create_route_plan(
 
 @router.get("", response_model=PlanResponse, summary="List persisted route plans for a shipment")
 async def list_route_plans(
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
     shipment_id: str = Query(..., description="Shipment UUID"),
     plan_type: str | None = Query(None, description="Filter by plan type"),
-    db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user),
 ) -> PlanResponse:
     """List previously persisted route plans for a shipment.
 
@@ -249,8 +250,8 @@ async def list_route_plans(
     if plan_type:
         try:
             pt = PlanType(plan_type.upper())
-        except ValueError:
-            raise HTTPException(status_code=422, detail=f"Invalid plan_type: {plan_type}")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid plan_type: {plan_type}") from exc
         stmt = stmt.where(RoutePlanRecord.plan_type == pt)
 
     plans = (await db.execute(stmt)).scalars().all()

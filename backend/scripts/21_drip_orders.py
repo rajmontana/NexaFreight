@@ -83,6 +83,7 @@ LAST_DRIP_KEY = "time_world.last_drip_date"
 class WorldDripper:
     def __init__(self, per_day: int, seed: int | None, min_lane_km: float = 300.0):
         self.per_day = per_day
+        self.base_seed = seed
         self.rng = random.Random(seed)
         self.min_lane_km = min_lane_km
         self.locode_to_location: dict[str, int] = {}
@@ -410,6 +411,11 @@ class WorldDripper:
         if existing:
             log.info("world-day %s already dripped (%d orders) — skipped", order_day.date(), existing)
             return 0
+
+        # Salt RNG with order_day so every weekday generates varied lanes/cargos deterministically.
+        if self.base_seed is not None:
+            day_salt = int(order_day.strftime("%Y%m%d"))
+            self.rng = random.Random(self.base_seed * 1_000_000 + day_salt)
 
         created = 0
         for seq in range(1, self.per_day + 1):

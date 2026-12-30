@@ -761,7 +761,12 @@ async def test_disruption_detector_skips_leg_without_position_report(
 
     # No PositionReport -> must NOT fabricate 0.0 or raise a delay alert.
     summary_empty = await dd_worker.check_vessel_delays(db_session, now=now)
-    assert summary_empty == {"legs_scanned": 1, "on_track": 1, "alerts_created": 0}
+    assert summary_empty == {
+        "legs_scanned": 1,
+        "on_track": 1,
+        "alerts_created": 0,
+        "skipped": 0,
+    }
     assert not hasattr(dd_worker, "_simulate_live_progress")
 
     # Add PositionReport at 5% progress (vs 50% planned -> 45% gap) -> computes real progress.
@@ -784,7 +789,12 @@ async def test_disruption_detector_skips_leg_without_position_report(
     summary_injected = await dd_worker.check_vessel_delays(
         db_session, now=now, progress_fn=lambda _leg: 0.55
     )
-    assert summary_injected == {"legs_scanned": 1, "on_track": 1, "alerts_created": 0}
+    assert summary_injected == {
+        "legs_scanned": 1,
+        "on_track": 1,
+        "alerts_created": 0,
+        "skipped": 0,
+    }
 
 
 def test_configurable_worker_scheduler_intervals() -> None:
@@ -856,5 +866,136 @@ async def test_get_plan_is_strictly_read_only(db_session) -> None:
     after_legs = (await db_session.execute(select(func.count()).select_from(RouteLegRecord))).scalar_one()
     assert after_plans == before_plans
     assert after_legs == before_legs
+
+
+@pytest.mark.asyncio
+async def test_vessel_delay_dedup_and_stale_position_skip(db_session) -> None:
+    """check_vessel_delays must deduplicate ACTIVE disruptions and skip stale PositionReports."""
+    from datetime import UTC, datetime, timedelta
+    from sqlalchemy import func, select
+    from nexafreight.enums import LegStatus, LocationType, Provenance, ShipmentStatus, TransportMode
+    from nexafreight.models.disruption import Disruption
+    from nexafreight.models.leg import Leg
+    from nexafreight.models.location import Location
+    from nexafreight.models.shipment import Shipment
+    from nexafreight.workers import disruption_detector as dd_worker
+
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
+    orig = Location(locode="ZZO1", name="Orig", country_code="ZZ", location_type=LocationType.PORT, latitude=0.0, longitude=0.0)
+    dest = Location(locode="ZZD1", name="Dest", country_code="ZZ", location_type=LocationType.PORT, latitude=0.0, longitude=10.0)
+    db_session.add_all([orig, dest])
+    await db_session.flush()
+
+    ship = Shipment(
+        id="sim-dedup-ship-001",
+        origin_id=orig.id,
+        destination_id=dest.id,
+        primary_transport_mode=TransportMode.SEA,
+        cargo_class="GENERAL",
+        container_count=2,
+        status=ShipmentStatus.IN_TRANSIT,
+        planned_departure=now - timedelta(hours=10),
+        strictest_sla_deadline=now + timedelta(hours=10),
+        provenance=Provenance.SIMULATED,
+    )
+    db_session.add(ship)
+    await db_session.flush()
+
+    leg = Leg(
+        shipment_id=ship.id,
+        sequence_number=1,
+        route_version=1,
+        transport_mode=TransportMode.SEA,
+        status=LegStatus.IN_PROGRESS,
+        origin_id=orig.id,
+        destination_id=dest.id,
+        planned_departure=now - timedelta(hours=10),
+        actual_departure=now - timedelta(hours=10),
+        planned_arrival=now + timedelta(hours=10),
+        distance_km=1100.0,
+        co2_kg=100.0,
+        provenance=Provenance.SIMULATED,
+    )
+    db_session.add(leg)
+    await db_session.flush()
+
+    # Stale report (10h old) must be ignored.
+    stale_rep = PositionReport(
+        leg_id=leg.id,
+        asset_type="SEA",
+        latitude=0.0,
+        longitude=0.2,
+        reported_at=now - timedelta(hours=10),
+        provenance=Provenance.SIMULATED,
+    )
+    db_session.add(stale_rep)
+    await db_session.commit()
+
+    assert await dd_worker._compute_progress_from_position(db_session, leg, now=now) is None
+
+    # Fresh delayed report triggers exactly 1 ACTIVE disruption across 2 sweeps.
+    db_session.add(
+        PositionReport(
+            leg_id=leg.id,
+            asset_type="SEA",
+            latitude=0.0,
+            longitude=0.2,
+            reported_at=now - timedelta(minutes=15),
+            provenance=Provenance.SIMULATED,
+        )
+    )
+    await db_session.commit()
+
+    first = await dd_worker.check_vessel_delays(db_session, now=now)
+    second = await dd_worker.check_vessel_delays(db_session, now=now)
+    assert first["alerts_created"] == 1
+    assert second["alerts_created"] == 0
+    assert second["skipped"] == 1
+    cnt = (await db_session.execute(select(func.count()).select_from(Disruption).where(Disruption.shipment_id == ship.id))).scalar_one()
+    assert cnt == 1
+
+
+@pytest.mark.asyncio
+async def test_gdacs_filters_orange_and_red_only(db_session) -> None:
+    """run_gdacs must persist only ORANGE and RED alert levels, skipping GREEN noise."""
+    from sqlalchemy import select
+    from nexafreight.jobs.gdacs import run_gdacs
+    from nexafreight.models.external_event import ExternalEvent
+
+    fake_payload = {
+        "features": [
+            {"properties": {"eventid": "g1", "alertlevel": "GREEN", "eventtypecode": "EQ", "eventname": "Minor"}, "geometry": {"coordinates": [10.0, 20.0]}},
+            {"properties": {"eventid": "o1", "alertlevel": "ORANGE", "eventtypecode": "TC", "eventname": "Cyclone"}, "geometry": {"coordinates": [70.0, 15.0]}},
+            {"properties": {"eventid": "r1", "alertlevel": "RED", "eventtypecode": "FL", "eventname": "Flood"}, "geometry": {"coordinates": [80.0, 22.0]}},
+        ]
+    }
+    with patch("nexafreight.jobs.gdacs.get_json", new=AsyncMock(return_value=fake_payload)):
+        summary = await run_gdacs(db_session)
+
+    assert "2 new" in summary
+    stored_ids = {r[0] for r in (await db_session.execute(select(ExternalEvent.external_id))).all()}
+    assert stored_ids == {"o1", "r1"}
+
+
+@pytest.mark.asyncio
+async def test_retention_prune_trims_only_aged_rows(db_session) -> None:
+    """run_retention_prune must remove aged rows while keeping fresh records intact."""
+    from datetime import UTC, datetime, timedelta
+    from sqlalchemy import select
+    from nexafreight.jobs.runner import run_retention_prune
+    from nexafreight.models.external_event import ExternalEvent
+
+    now = datetime.now(UTC)
+    db_session.add_all([
+        ExternalEvent(source="GDACS", external_id="old-1", event_type="EQ", title="Old", severity="RED", fetched_at=now - timedelta(days=120), provenance="REAL"),
+        ExternalEvent(source="GDACS", external_id="new-1", event_type="EQ", title="New", severity="RED", fetched_at=now - timedelta(days=5), provenance="REAL"),
+    ])
+    await db_session.commit()
+
+    summary = await run_retention_prune(db_session)
+    assert "external_events=1" in summary
+    remaining = {r[0] for r in (await db_session.execute(select(ExternalEvent.external_id))).all()}
+    assert remaining == {"new-1"}
+
 
 

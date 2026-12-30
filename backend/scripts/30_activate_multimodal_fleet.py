@@ -204,7 +204,7 @@ def ensure_global_shipments(conn, now: datetime):
 
         mode = spec["mode"]
 
-        # 1. Ensure shipment exists
+        # 1. Ensure shipment exists (and keep origin_id/destination_id pinned to locations.id)
         existing_s = conn.execute(text(f"SELECT id FROM shipments WHERE id = '{s_id}'")).fetchone()
         if not existing_s:
             conn.execute(
@@ -219,6 +219,15 @@ def ensure_global_shipments(conn, now: datetime):
                     '{created_at}', '{created_at}', 'REAL', '{created_at}', '{created_at}'
                 )
                 """)
+            )
+        else:
+            conn.execute(
+                text("""
+                UPDATE shipments
+                SET origin_id = :o_id, destination_id = :d_id
+                WHERE id = :s_id
+                """),
+                {"o_id": o_id, "d_id": d_id, "s_id": s_id},
             )
 
         # 2. Compute or retrieve geometry
@@ -249,7 +258,10 @@ def ensure_global_shipments(conn, now: datetime):
         escaped_geom = geom_json.replace("'", "''")
 
         # 3. Ensure leg exists and is active
-        existing_l = conn.execute(text(f"SELECT id FROM legs WHERE shipment_id = '{s_id}'")).fetchone()
+        existing_l = conn.execute(
+            text("SELECT id, planned_arrival FROM legs WHERE shipment_id = :s_id"),
+            {"s_id": s_id},
+        ).fetchone()
         if not existing_l:
             flight_val = f"'{spec['flight_num']}'" if spec["flight_num"] else "NULL"
             vessel_val = str(spec["vessel_id"]) if spec["vessel_id"] else "NULL"
@@ -270,18 +282,57 @@ def ensure_global_shipments(conn, now: datetime):
                 """)
             )
         else:
-            # Refresh schedule to stay in progress
-            conn.execute(
-                text(f"""
-                UPDATE legs
-                SET status = 'IN_PROGRESS',
-                    planned_departure = '{dep_time}',
-                    actual_departure = '{dep_time}',
-                    planned_arrival = '{arr_time}',
-                    route_geometry_json = '{escaped_geom}'
-                WHERE shipment_id = '{s_id}'
-                """)
-            )
+            # Always keep origin_id/destination_id pinned to locations.id and geometry current;
+            # only reset schedule if the leg has already expired (avoids Groundhog Day resets).
+            existing_arr = existing_l[1]
+            arr_dt = None
+            if isinstance(existing_arr, datetime):
+                arr_dt = existing_arr if existing_arr.tzinfo else existing_arr.replace(tzinfo=timezone.utc)
+            elif existing_arr:
+                try:
+                    parsed = datetime.fromisoformat(str(existing_arr).replace("Z", "+00:00"))
+                    arr_dt = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+                except ValueError:
+                    arr_dt = None
+            needs_rollover = arr_dt is None or arr_dt <= now
+            if needs_rollover:
+                conn.execute(
+                    text("""
+                    UPDATE legs
+                    SET status = 'IN_PROGRESS',
+                        origin_id = :o_id,
+                        destination_id = :d_id,
+                        planned_departure = :dep_time,
+                        actual_departure = :dep_time,
+                        planned_arrival = :arr_time,
+                        route_geometry_json = :geom
+                    WHERE shipment_id = :s_id
+                    """),
+                    {
+                        "o_id": o_id,
+                        "d_id": d_id,
+                        "dep_time": dep_time,
+                        "arr_time": arr_time,
+                        "geom": geom_json,
+                        "s_id": s_id,
+                    },
+                )
+            else:
+                conn.execute(
+                    text("""
+                    UPDATE legs
+                    SET origin_id = :o_id,
+                        destination_id = :d_id,
+                        route_geometry_json = :geom
+                    WHERE shipment_id = :s_id
+                    """),
+                    {
+                        "o_id": o_id,
+                        "d_id": d_id,
+                        "geom": geom_json,
+                        "s_id": s_id,
+                    },
+                )
 
 
 def sync_road_edge_geometries(conn):
@@ -697,7 +748,6 @@ def activate(engine=None):
     t_end_air = (now + timedelta(hours=5)).strftime("%Y-%m-%d %H:%M:%S")
     t_end_road = (now + timedelta(hours=10)).strftime("%Y-%m-%d %H:%M:%S")
     t_end_rail = (now + timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
-    t_end_sea = (now + timedelta(hours=72)).strftime("%Y-%m-%d %H:%M:%S")
 
     with engine.begin() as conn:
         # Pre-seed cached curved highway road geometries into network_edges

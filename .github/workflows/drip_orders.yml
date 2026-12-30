@@ -2,14 +2,14 @@ name: Realtime Order Drip Simulation
 
 on:
   schedule:
-    # Run twice daily on weekdays (00:00 UTC and 12:00 UTC)
-    - cron: '0 0,12 * * 1-5'
+    # Run once daily on weekdays (02:15 UTC) — keeps storage lean and avoids wasted no-op runs
+    - cron: '15 2 * * 1-5'
   workflow_dispatch:
     inputs:
       per_day:
-        description: 'Number of orders to drip (default: 20)'
+        description: 'Number of orders to drip (default: 10)'
         required: false
-        default: '20'
+        default: '10'
       backfill:
         description: 'Number of prior days to backfill (0 for today only)'
         required: false
@@ -43,6 +43,7 @@ jobs:
 
       - name: Build Road Highway Geometry & Activate Multimodal Fleet
         env:
+          ENVIRONMENT: production
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           ORS_API_KEY: ${{ secrets.ORS_API_KEY }}
           JWT_SECRET: ${{ secrets.JWT_SECRET || 'nexafreight-production-jwt-secret-min32chars' }}
@@ -52,12 +53,13 @@ jobs:
             exit 0
           fi
           echo "Building highway road geometry..."
-          python scripts/25_build_land_geometry.py || echo "Warning: 25_build_land_geometry completed with non-zero exit code"
+          python scripts/25_build_land_geometry.py || echo "::warning::25_build_land_geometry exited non-zero"
           echo "Activating live multimodal fleet..."
-          python scripts/30_activate_multimodal_fleet.py || echo "Warning: 30_activate_multimodal_fleet completed with non-zero exit code"
+          python scripts/30_activate_multimodal_fleet.py
 
       - name: Execute Autonomous Order Drip
         env:
+          ENVIRONMENT: production
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           JWT_SECRET: ${{ secrets.JWT_SECRET || 'nexafreight-production-jwt-secret-min32chars' }}
         run: |
@@ -67,8 +69,8 @@ jobs:
           fi
           if [ "${{ github.event.inputs.backfill }}" != "" ] && [ "${{ github.event.inputs.backfill }}" != "0" ]; then
             echo "Running drip simulation with backfill ${{ github.event.inputs.backfill }} days..."
-            python scripts/21_drip_orders.py --backfill ${{ github.event.inputs.backfill }} --per-day ${{ github.event.inputs.per_day || 20 }}
+            python scripts/21_drip_orders.py --backfill ${{ github.event.inputs.backfill }} --per-day ${{ github.event.inputs.per_day || 10 }}
           else
             echo "Running daily order drip..."
-            python scripts/21_drip_orders.py --once --per-day ${{ github.event.inputs.per_day || 20 }}
+            python scripts/21_drip_orders.py --once --per-day ${{ github.event.inputs.per_day || 10 }}
           fi

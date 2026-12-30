@@ -41,6 +41,8 @@ async def run_gdacs(session: AsyncSession) -> str:
             
         alertlevel = str(props.get("alertlevel") or props.get("AlertLevel") or "").upper()
         seen += 1
+        if alertlevel not in _ALERTLEVELS:
+            continue
         
         existing_q = await session.execute(
             select(ExternalEvent).where(
@@ -77,4 +79,4 @@ async def run_gdacs(session: AsyncSession) -> str:
         stored += 1
         
     await session.commit()
-    return f"gdacs: {seen} features seen, {stored} new (alertlevel in {_ALERTLEVELS} tracked; others stored for trend)"
+    return f"gdacs: {seen} features seen, {stored} new ORANGE/RED alerts stored"
