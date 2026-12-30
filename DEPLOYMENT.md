@@ -6,7 +6,7 @@
 [![Quality Gate](https://img.shields.io/badge/Automated%20Tests-1%2C103%20Passed%20(100%25)-brightgreen?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/rajmontana/NexaFreight)
 [![Backend Engine](https://img.shields.io/badge/Backend-FastAPI%20%7C%20AnyIO-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Frontend UI](https://img.shields.io/badge/Frontend-Next.js%2016.4%20%7C%20React%2019-black?style=for-the-badge&logo=next.js&logoColor=white)](https://nextjs.org/)
-[![Database](https://img.shields.io/badge/Database-PostgreSQL%2016%20%7C%20Neon-336791?style=for-the-badge&logo=postgresql&logoColor=white)](https://neon.tech/)
+[![Database](https://img.shields.io/badge/Database-PostgreSQL%2016%20%7C%20Supabase-3ECF8E?style=flat-square&logo=supabase&logoColor=white)](https://supabase.com/)
 [![Security](https://img.shields.io/badge/Security-CIS%20Docker%20UID%2010001-blue?style=for-the-badge&logo=docker&logoColor=white)](https://www.cisecurity.org/)
 
 ---
@@ -54,7 +54,7 @@ This document establishes the **unified, non-repudiable engineering runbook** fo
    - [Numerical Stability & Floating-Point Verification](#numerical-stability--floating-point-verification)
 5. [PART III: Production Cloud Deployment Blueprint](#5-part-iii-production-cloud-deployment-blueprint)
    - [Cloud Architecture Topology](#cloud-architecture-topology)
-   - [Step 1: Neon Serverless PostgreSQL 16 Deployment](#step-1-neon-serverless-postgresql-16-deployment)
+   - [Step 1: Supabase PostgreSQL 16 Deployment](#step-1-supabase-postgresql-16-deployment)
    - [Step 2: In-Memory Telemetry Cache Architecture](#step-2-in-memory-telemetry-cache-architecture)
    - [Step 3: Render FastAPI Container Deployment](#step-3-render-fastapi-container-deployment)
    - [Step 4: Vercel Edge Frontend Deployment](#step-4-vercel-edge-frontend-deployment)
@@ -461,7 +461,7 @@ python scripts/verify_tmda_numerical_stability.py
     └── Health Probes: /healthz, /readyz
            │                          │
            ▼                          ▼
-  [ Neon Serverless PostgreSQL 16 ]  [ In-Memory Telemetry Cache ]
+  [ Supabase PostgreSQL 16 (eu-west-1) ] [ In-Memory Telemetry Cache ]
     ├── Pooled Connection String       ├── Bounded Ring Buffer
     ├── 18 Alembic Migration Files     ├── Graph & Route Caches
     └── WORM Statement Trigger P0001   └── Zero External Cache Dependency
@@ -469,21 +469,23 @@ python scripts/verify_tmda_numerical_stability.py
 
 ---
 
-### Step 1: Neon Serverless PostgreSQL 16 Deployment
+### Step 1: Supabase PostgreSQL 16 Deployment
 
-1. Create a project at [`https://neon.tech`](https://neon.tech) (PostgreSQL 16, Region: Singapore `ap-southeast-1`).
-2. Copy the pooled connection string:
+See [docs/SUPABASE_MIGRATION.md](docs/SUPABASE_MIGRATION.md) for full free-tier provisioning, TLS/pooler configuration, backups, and row-count verification.
+
+1. Create a project at [`https://supabase.com`](https://supabase.com) (PostgreSQL 16, Region: `eu-west-1`).
+2. Copy the session/transaction pooler URI:
    ```
-   postgresql+asyncpg://[user]:[password]@[endpoint]-pooler.ap-southeast-1.neon.tech/nexafreight?sslmode=require
+   postgresql+asyncpg://postgres.<project-ref>:<password>@aws-0-eu-west-1.pooler.supabase.com:5432/postgres
    ```
 3. Apply database migrations remotely from your workstation:
    ```bash
    cd backend
-   DATABASE_URL="postgresql+asyncpg://[user]:[password]@[endpoint]-pooler.ap-southeast-1.neon.tech/nexafreight?sslmode=require" alembic upgrade head
+   DATABASE_URL="postgresql+asyncpg://..." alembic upgrade head
    ```
-4. Synchronize baseline reference tables and operational nodes:
+4. Verify migrated row counts against local SQLite:
    ```bash
-   DATABASE_URL="postgresql+asyncpg://[user]:[password]@[endpoint]-pooler.ap-southeast-1.neon.tech/nexafreight?sslmode=require" python scripts/sync_operational_to_neon.py
+   python scripts/verify_db_counts.py
    ```
 
 ---
@@ -506,7 +508,7 @@ NexaFreight uses bounded in-memory ring buffers and caches in the backend proces
    - **Dockerfile Path:** `../docker/Dockerfile.backend`
    - **Health Check Path:** `/healthz`
 3. Configure Environment Variables:
-   - `DATABASE_URL`: `postgresql+asyncpg://...` (Neon pooled URI)
+   - `DATABASE_URL`: `postgresql+asyncpg://...` (Supabase pooler URI)
    - `JWT_SECRET`: Click *Generate* (32+ bytes)
    - `ENVIRONMENT`: `production`
    - `RUN_MIGRATIONS`: `false`
@@ -559,7 +561,7 @@ PID=$!; sleep 3; kill $PID
 curl -I "https://nexafreight-backend.onrender.com/api/map/positions/stream?ticket=$TICKET"
 
 # 3. Test Database Immutability Trigger
-# In psql console on Neon:
+# In Supabase SQL editor / psql console:
 # TRUNCATE TABLE audit_logs;
 # ERROR: TRUNCATE operation is strictly prohibited on audit_logs table (ERRCODE P0001)
 ```

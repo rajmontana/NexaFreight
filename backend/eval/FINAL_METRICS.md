@@ -28,13 +28,13 @@ Trained on chronological DataCo Smart Supply Chain order history (Train: 2015–
 ## 2. ETA Quantile Estimation ($p_{10}, p_{50}, p_{85}$)
 
 ### Negative Result: LightGBM Multi-Quantile Regression
-Evaluated on holdout test set residuals (transit days):
+Evaluated on holdout test set residuals (transit days; ground truth: `backend/models/eta_quantile/metadata.json`, SHA `72d70b1ab131c12a`):
 
 | Quantile | Baseline Pinball Loss | LightGBM Pinball Loss | Relative Lift | Serving Decision |
 | :--- | :--- | :--- | :--- | :--- |
-| **$P_{10}$** | 0.1702 | 0.1706 | **-0.23%** | Rejected (negative lift) |
-| **$P_{50}$** | 0.4958 | 0.5054 | **-1.94%** | Rejected (negative lift) |
-| **$P_{85}$** | 0.2553 | 0.2562 | **-0.35%** | Rejected (negative lift) |
+| **$P_{10}$** | 0.1681 | 0.1685 | **-0.23%** | Rejected (negative lift) |
+| **$P_{50}$** | 0.5036 | 0.5054 | **-0.36%** | Rejected (negative lift) |
+| **$P_{85}$** | 0.2513 | 0.2562 | **-1.94%** | Rejected (negative lift) |
 
 ### Production Serving: Empirical Lane Quantiles
 Served directly from `LANE_QUANTILES_TABLE` with provenance `DERIVED`:
@@ -55,25 +55,34 @@ Served directly from `LANE_QUANTILES_TABLE` with provenance `DERIVED`:
 
 ---
 
-## 4. Emissions Accounting
+## 4. Emissions Accounting (`TTW` Basis)
 
-Emissions factors use GLEC default intensity factors (basis not independently verified), standardized across all routing, scoring, financial calculation, and reporting engines:
+Emissions factors are explicitly declared on a **tank-to-wheel (TTW)** basis (`CO2_EMISSION_BASIS = "TTW"` in `backend/src/nexafreight/core/constants.py`), standardized across all routing, scoring, financial calculation, and reporting engines (see `backend/eval/co2_basis.md`):
 
-| Transport Mode | Default Factor (g CO2e / t-km) | Category Description |
-| :--- | :--- | :--- |
-| **AIR** | **602.0** | Air freight, long-haul twin-aisle |
-| **ROAD** | **62.0** | Heavy articulated truck (>32t), ambient |
-| **RAIL** | **28.0** | Electric and diesel mixed freight train average |
-| **SEA** | **8.0** | Deep-sea container shipping |
+| Transport Mode | Default Factor (g CO2 / t-km, TTW) | Category Description |
+| :--- | :---: | :--- |
+| **AIR** | **602.0** | Air freight, long-haul twin-aisle (TTW) |
+| **ROAD** | **62.0** | Heavy articulated truck (>32t), ambient (TTW; `-16.2%` vs GLEC v3.x WTW floor `74`) |
+| **RAIL** | **28.0** | Electric and diesel mixed freight train average (TTW) |
+| **SEA** | **8.0** | Deep-sea container shipping (TTW-equivalent modeled mid) |
 
 ---
 
-## 5. Test Suite & Verification Summary
+## 5. Known Limitations & Evaluation Caveats
+
+- **DataCo Synthetic Labels:** `Late_delivery_risk` and order volumes are synthetic; delay classifier ROC-AUC recovers the service-class schedule rule (`0.5007` without schedule/mode).
+- **Zero `ROAD` Rows in DataCo:** Road parameters and quantile offsets `[0, 1, 2]` days are heuristic operational assumptions.
+- **Order-Size Scale Gap:** Historical DataCo parcel order sizes are much smaller than containerized live digital-twin shipments (~`113×` gap in shipment weight/value distribution); never compare raw per-order dollar values across eras.
+- **Live LLM Evals:** Deterministic Copilot SQL guardrail suite is `30/30`; live Groq/Gemini provider faithfulness depends on external API keys and is `0/0` in offline CI.
+
+---
+
+## 6. Test Suite & Verification Summary
 
 | Suite / Check | Passing | Failing / xfail | Notes |
 | :--- | :--- | :--- | :--- |
-| **Backend Pytest** | **884 passed** | **5 xfailed** | 5 Pareto frontier benchmarks (ALG-01), 0 failures |
-| **Backend Postgres Integration** | **179 passed** | **0 failed** | Full integration suite on PostgreSQL 16 |
-| **Frontend Vitest** | **219 passed** | **0 failed** | Security, SSE tickets, UI, and logic unit tests (18 files) |
-| **Frontend Build** | **40 routes compiled** | **0 errors** | Static pages & API proxies verified |
-| **Alembic Heads** | **1 head** | `a1b2c3d4e5f6` | Migration chain verified on SQLite & PG |
+| **Backend Pytest** | **958 passed** | **5 xfailed** | 5 Pareto frontier benchmarks (ALG-01), 0 failures |
+| **Backend Postgres Integration** | **179 passed** | **0 failed** | Full integration suite on PostgreSQL 16 (CI gate; not re-run locally) |
+| **Frontend Vitest** | **281 passed** | **0 failed** | 27 test files (map, hub icons, KPIs, security, SSE) |
+| **Frontend Build** | **10 pages compiled** | **0 errors** | Next.js production webpack build verified |
+| **Alembic Heads** | **1 head** | `c3d4e5f6a7b8` | Migration chain verified on isolated SQLite test DB |

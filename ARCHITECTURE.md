@@ -9,7 +9,7 @@ flowchart TD
     Client["Browser / Next.js Frontend"]
     Proxy["Next.js Route Proxy (/api/nexa/*)"]
     FastAPI["FastAPI Control Tower Backend"]
-    Neon["Neon PostgreSQL Database"]
+    Supabase["Supabase PostgreSQL 16 Database"]
     SSE["SSE Engine (/map/positions/stream)"]
     Cron["GitHub Actions Nightly Workflow"]
     ML["Empirical Lane Quantiles & AutoETS"]
@@ -17,7 +17,7 @@ flowchart TD
     Client -->|Same-Origin HTTP| Proxy
     Proxy -->|Bearer Token Header| FastAPI
     Client -->|Short-Lived Ticket| SSE
-    FastAPI -->|PostgreSQL Connection Pool| Neon
+    FastAPI -->|PostgreSQL Connection Pool| Supabase
     Cron -->|HMAC-SHA256 Signed POST| FastAPI
     FastAPI -->|Direct Table Lookup| ML
 ```
@@ -58,15 +58,15 @@ flowchart TD
   - Multi-worker or autoscaling environments can disable internal scheduling loops (`ENABLE_BACKGROUND_SCHEDULER=false`), relying on `.github/workflows/nightly.yml` sending an HMAC-SHA256 signed request to `POST /internal/nightly`.
   - Constant-time verification (`hmac.compare_digest`) and a 300-second timestamp drift window prevent replay attacks.
 
-### ADR-05: GLEC Framework Emissions Accounting
+### ADR-05: GLEC Framework Emissions Accounting (`TTW` Basis)
 - **Problem**: Divergent emission factors across modules caused mathematical discrepancies between leg-level emissions and Network KPI aggregations.
 - **Solution**:
-  - Unified default emission factors derived from GLEC default intensity factors (basis not independently verified):
-    - **AIR**: 602.0 g CO2e / tonne-km
-    - **ROAD**: 62.0 g CO2e / tonne-km
-    - **RAIL**: 22.0 g CO2e / tonne-km
-    - **SEA**: 16.1 g CO2e / tonne-km
-  - All calculation paths (`params.py`, `route_planner.py`, `financial_engine.py`, migration backfills) consume the centralized `DEFAULT_CO2_FACTORS` source of truth.
+  - Unified default emission factors explicitly declared on a **tank-to-wheel (TTW)** basis (`CO2_EMISSION_BASIS = "TTW"` in `backend/src/nexafreight/core/constants.py`, documented in `backend/eval/co2_basis.md`):
+    - **AIR**: 602.0 g CO2 / tonne-km (TTW)
+    - **ROAD**: 62.0 g CO2 / tonne-km (TTW; `-16.2%` vs GLEC v3.x WTW band floor `74`)
+    - **RAIL**: 28.0 g CO2 / tonne-km (TTW)
+    - **SEA**: 8.0 g CO2 / tonne-km (TTW-equivalent modeled mid)
+  - All calculation paths (`params.py`, `planner.py`, `financial_engine.py`, migration backfills) consume the centralized `GLEC_CO2_G_PER_TONNE_KM` source of truth.
 
 ---
 
