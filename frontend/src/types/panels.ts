@@ -81,6 +81,14 @@ export interface AlertCenterProps {
   onOpenInspector?: (shipmentId: string) => void;
   /** Called when the user wants the scored reroute-option drawer for an alert. */
   onOpenOptions?: (alertId: string) => void;
+  /** Called when the user asks to fly the map camera to the alert's shipment. */
+  onFlyTo?: (shipmentId: string) => void;
+  /** Called whenever the open alert count updates from the backend. */
+  onOpenCountChange?: (count: number) => void;
+  /** Called when the user closes an embedded alert queue panel. */
+  onClose?: () => void;
+  /** Render directly inside a host drawer without its own floating button or nested sheet. */
+  embedded?: boolean;
   /** Rendering quality: reused for feed strip. */
   compact?: boolean;
   /** Open the new-report drawer by default. */

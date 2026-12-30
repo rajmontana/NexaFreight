@@ -1,16 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Deck, GlobeView, MapView, type PickingInfo } from '@deck.gl/core';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArcLayer,
-  GeoJsonLayer,
-  PathLayer,
-  PolygonLayer,
-  ScatterplotLayer,
-  SolidPolygonLayer,
-} from '@deck.gl/layers';
-import { Plus, Minus, X } from 'lucide-react';
+  Map as MapLibreMap,
+  setWorkerUrl,
+  type GeoJSONSource,
+  type GeoJSONSourceSpecification,
+  type MapLayerMouseEvent,
+  type StyleSpecification,
+} from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import { ChevronDown, ChevronUp, Compass, Maximize2, Minus, Plus, X } from 'lucide-react';
 
 import {
   getAlerts,
@@ -33,30 +33,26 @@ import type {
 import { useSSEPositions } from '@/hooks/useSSEPositions';
 import { useReducedMotionPref } from '@/hooks/useReducedMotionPref';
 import type { LayerToggleKey, MapProjection, ThemeMode, TransportModeFilter } from '@/types/panels';
+import { FREIGHT_ICON_GEOMETRY } from './freightIcons';
+import { getTrajectoryHex } from './globeLighting';
+import { computeSolarTerminator, normalizeMode, type TransportModeKey } from './globeMath';
 import {
-  drawFreightIconOnCanvas,
-  FREIGHT_ICON_GEOMETRY,
-} from './freightIcons';
-import {
-  getGlobeLightingConfig,
-  getPortColorRgba,
-  getTrajectoryHex,
-  getTrajectoryRgba,
-  hexToRgba,
-  type RgbaColor,
-} from './globeLighting';
-import {
-  buildGraticuleGeoJson,
-  computeSolarTerminator,
-  interpolateAlongPolyline,
-  normalizeMode,
-  type TransportModeKey,
-} from './globeMath';
-import {
-  extractCoastlineSegments,
-  normalizeWorldLandForFill,
-  type LngLat,
-} from './worldLand';
+  buildGreatCircleSegments,
+  buildSkyConfig,
+  computeGeoBounds,
+  extractRouteSegments,
+  GLOBAL_CAMERA,
+  MAJOR_CHOKEPOINTS,
+  MAP_STYLE_URLS,
+  MODE_DISPLAY_META,
+  projectAndSplitRoute,
+  REGION_PRESETS,
+  routeMidpoint,
+} from './mapGeometry';
+
+if (typeof window !== 'undefined' && typeof setWorkerUrl === 'function') {
+  setWorkerUrl('/maplibre-gl-worker.mjs');
+}
 
 export interface GlobeMapEntityClick {
   type?: string;
@@ -75,7 +71,9 @@ export interface GlobeMapProps {
   selectedShipmentId?: string | null;
   modeFilter?: TransportModeFilter;
   flyToLocation?: { lat: number; lng: number; zoom?: number; ts: number } | null;
+  focusTarget?: { shipmentId: string; ts: number } | null;
   refreshKey?: number;
+  onModeFilterChange?: (mode: TransportModeFilter) => void;
   onEntityClick?: (entity: GlobeMapEntityClick | null) => void;
   onEntityCountChange?: (count: number) => void;
   onLayerCountsChange?: (counts: Partial<Record<LayerToggleKey, number>>) => void;
@@ -89,21 +87,11 @@ interface ParsedRoute {
   legId?: string;
   vesselMmsi?: string;
   mode: TransportModeKey;
-  coords: [number, number][];
+  status: string;
+  provenance: string;
+  segments: [number, number][][];
   origin: string;
   dest: string;
-  disrupted: boolean;
-  label: string;
-}
-
-interface AirArcDatum {
-  id: string;
-  shipmentId: string;
-  mode: 'AIR';
-  sourcePosition: [number, number];
-  targetPosition: [number, number];
-  height: number;
-  tilt: number;
   disrupted: boolean;
   label: string;
 }
@@ -118,18 +106,11 @@ interface LiveAssetDatum {
   heading: number;
   label: string;
   lane: string;
-  speedKnots?: number | null;
-  provenance?: string;
+  speedKnots: number | null;
+  provenance: string;
   disrupted: boolean;
-}
-
-interface DisruptionNode {
-  id: string;
-  lng: number;
-  lat: number;
-  severity: string;
-  label: string;
-  shipmentId?: string;
+  completedSegments: [number, number][][];
+  remainingSegments: [number, number][][];
 }
 
 interface PortDatum {
@@ -143,62 +124,73 @@ interface PortDatum {
   kind: 'port' | 'warehouse';
 }
 
-function greatCircleAngleDeg(a: [number, number], b: [number, number]): number {
-  const toRad = Math.PI / 180;
-  const lat1 = a[1] * toRad;
-  const lat2 = b[1] * toRad;
-  const dLon = (b[0] - a[0]) * toRad;
-  const cosAngle =
-    Math.sin(lat1) * Math.sin(lat2) + Math.cos(lat1) * Math.cos(lat2) * Math.cos(dLon);
-  return Math.acos(Math.max(-1, Math.min(1, cosAngle))) / toRad;
+interface DisruptionDatum {
+  id: string;
+  lng: number;
+  lat: number;
+  severity: string;
+  label: string;
+  shipmentId: string;
 }
 
-function computeAirArcHeight(a: [number, number], b: [number, number]): number {
-  const angleDeg = greatCircleAngleDeg(a, b);
-  return Math.min(0.55, Math.max(0.14, angleDeg / 145));
+interface HoverTipState {
+  x: number;
+  y: number;
+  title: string;
+  lane?: string;
+  meta?: string;
+  badge?: string;
+  accent?: string;
 }
 
-function calculateBearingDeg(lng1: number, lat1: number, lng2: number, lat2: number): number {
-  const toRad = Math.PI / 180;
-  const dLng = (lng2 - lng1) * toRad;
-  const rLat1 = lat1 * toRad;
-  const rLat2 = lat2 * toRad;
-  const y = Math.sin(dLng) * Math.cos(rLat2);
-  const x = Math.cos(rLat1) * Math.sin(rLat2) - Math.sin(rLat1) * Math.cos(rLat2) * Math.cos(dLng);
-  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+interface SelectedInfoState {
+  title: string;
+  subtitle?: string;
+  details: Array<{ label: string; value: string }>;
+  accent?: string;
+  kind: string;
 }
 
-function projectPointOntoRoute(
-  coords: [number, number][],
-  lng: number,
-  lat: number
-): { lng: number; lat: number; heading: number; distSq: number } | null {
-  if (!coords || coords.length < 2) return null;
-  let bestDistSq = Infinity;
-  let bestLng = lng;
-  let bestLat = lat;
-  let bestHeading = 0;
+const ALL_MODES: readonly TransportModeKey[] = ['SEA', 'AIR', 'ROAD', 'RAIL'] as const;
 
-  for (let i = 0; i < coords.length - 1; i++) {
-    const [x1, y1] = coords[i];
-    const [x2, y2] = coords[i + 1];
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    const lenSq = dx * dx + dy * dy;
-    let t = lenSq > 0 ? ((lng - x1) * dx + (lat - y1) * dy) / lenSq : 0;
-    t = Math.max(0, Math.min(1, t));
-    const qx = x1 + t * dx;
-    const qy = y1 + t * dy;
-    const dSq = (lng - qx) ** 2 + (lat - qy) ** 2;
-    if (dSq < bestDistSq) {
-      bestDistSq = dSq;
-      bestLng = qx;
-      bestLat = qy;
-      bestHeading = calculateBearingDeg(x1, y1, x2, y2);
-    }
-  }
-  return { lng: bestLng, lat: bestLat, heading: bestHeading, distSq: bestDistSq };
-}
+const SRC = {
+  terminator: 'nf-terminator-src',
+  routesCompleted: 'nf-routes-completed-src',
+  routesRemaining: 'nf-routes-remaining-src',
+  chokepoints: 'nf-chokepoints-src',
+  ports: 'nf-ports-src',
+  disruptions: 'nf-disruptions-src',
+  assets: 'nf-assets-src',
+} as const;
+
+const LYR = {
+  terminatorFill: 'nf-terminator-fill',
+  routesCompleted: 'nf-routes-completed-line',
+  routesCasing: 'nf-routes-casing',
+  routesRemaining: 'nf-routes-remaining-line',
+  routesRemainingAir: 'nf-routes-remaining-air-line',
+  routesSelectedGlow: 'nf-routes-selected-glow',
+  routesHit: 'nf-routes-hit',
+  chokepointsSymbol: 'nf-chokepoints-symbol',
+  chokepointsDot: 'nf-chokepoints-dot',
+  portsDot: 'nf-ports-dot',
+  portsLabel: 'nf-ports-label',
+  disruptionsOuter: 'nf-disruptions-outer',
+  disruptionsCore: 'nf-disruptions-core',
+  clustersCircle: 'nf-assets-clusters',
+  clustersCount: 'nf-assets-cluster-count',
+  assetsIcon: 'nf-assets-icon',
+} as const;
+
+const INTERACTIVE_LAYERS = [
+  LYR.clustersCircle,
+  LYR.assetsIcon,
+  LYR.disruptionsCore,
+  LYR.disruptionsOuter,
+  LYR.portsDot,
+  LYR.chokepointsDot,
+  LYR.routesHit,
+] as const;
 
 function shortRef(id: string): string {
   const clean = String(id || '').replace(/^nf-/i, '').toUpperCase();
@@ -206,21 +198,10 @@ function shortRef(id: string): string {
   return clean.length > 10 ? `NF-${clean.slice(0, 8)}` : `NF-${clean}`;
 }
 
-function simplifyPolyline(coords: [number, number][], maxPoints = 320): [number, number][] {
-  if (coords.length <= maxPoints) return coords;
-  const out: [number, number][] = [coords[0]];
-  const step = (coords.length - 1) / (maxPoints - 1);
-  for (let i = 1; i < maxPoints - 1; i++) {
-    out.push(coords[Math.round(i * step)]);
-  }
-  out.push(coords[coords.length - 1]);
-  return out;
-}
-
 function findNearestLocode(
   coord: [number, number],
   nodes: Array<{ locode: string; lng: number; lat: number }>,
-  maxDistDeg = 0.75
+  maxDistDeg = 0.8
 ): string {
   let best = '';
   let bestSq = maxDistDeg * maxDistDeg;
@@ -236,131 +217,167 @@ function findNearestLocode(
   return best;
 }
 
-// Tiled 15°×15° spherical quads with 0.06° seam overlap and edge midpoints so
-// deck.gl GlobeView renders a completely seamless, smoothly lit sphere.
-const OCEAN_SPHERE_QUADS: Array<{ polygon: [number, number][] }> = (() => {
-  const quads: Array<{ polygon: [number, number][] }> = [];
-  const step = 15;
-  const ov = 0.06;
-  for (let lon = -180; lon < 180; lon += step) {
-    for (let lat = -90; lat < 90; lat += step) {
-      const lat0 = Math.max(-89.8, lat - ov);
-      const lat1 = Math.min(89.8, lat + step + ov);
-      const lon0 = Math.max(-180, lon - ov);
-      const lon1 = Math.min(180, lon + step + ov);
-      quads.push({
-        polygon: [
-          [lon0, lat0],
-          [(lon0 + lon1) / 2, lat0],
-          [lon1, lat0],
-          [lon1, (lat0 + lat1) / 2],
-          [lon1, lat1],
-          [(lon0 + lon1) / 2, lat1],
-          [lon0, lat1],
-          [lon0, (lat0 + lat1) / 2],
-          [lon0, lat0],
-        ],
-      });
+function buildOfflineFallbackStyle(theme: ThemeMode): StyleSpecification {
+  const night = theme === 'night';
+  return {
+    version: 8,
+    sources: {
+      'nf-offline-land': {
+        type: 'geojson',
+        data: '/data/world-land-110m.geojson',
+      },
+    },
+    layers: [
+      {
+        id: 'nf-offline-ocean',
+        type: 'background',
+        paint: { 'background-color': night ? '#0D1733' : '#C9DCEB' },
+      },
+      {
+        id: 'nf-offline-land-fill',
+        type: 'fill',
+        source: 'nf-offline-land',
+        paint: { 'fill-color': night ? '#142246' : '#F8F6F0' },
+      },
+      {
+        id: 'nf-offline-land-line',
+        type: 'line',
+        source: 'nf-offline-land',
+        paint: {
+          'line-color': night ? '#365BA8' : '#7D95B0',
+          'line-width': 0.9,
+        },
+      },
+    ],
+  };
+}
+
+function iconImageId(mode: TransportModeKey, variant: 'normal' | 'disrupted' | 'selected'): string {
+  return `nf-icon-${mode}-${variant}`;
+}
+
+function renderFreightIconImageData(
+  mode: TransportModeKey,
+  theme: ThemeMode,
+  variant: 'normal' | 'disrupted' | 'selected'
+): ImageData | null {
+  if (typeof document === 'undefined' || typeof Path2D === 'undefined') return null;
+  const size = 96; // Drawn at 2x (pixelRatio: 2 -> crisp 48px max logical badge)
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const spec = FREIGHT_ICON_GEOMETRY[mode];
+  const isDisrupted = variant === 'disrupted';
+  const isSelected = variant === 'selected';
+  const baseColor = getTrajectoryHex(mode, theme, isDisrupted);
+  const crimson = theme === 'night' ? '#E54D62' : '#B63245';
+  const ringColor = isDisrupted ? crimson : isSelected ? (theme === 'night' ? '#FFFFFF' : '#1C1B18') : baseColor;
+
+  ctx.save();
+  ctx.scale(size / 64, size / 64);
+
+  // Subtle drop shadow for crisp separation on complex basemap streets/labels
+  ctx.shadowColor = theme === 'night' ? 'rgba(0,0,0,0.55)' : 'rgba(28,27,24,0.28)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetY = 1.5;
+
+  if (isSelected) {
+    ctx.beginPath();
+    ctx.arc(32, 32, 29, 0, Math.PI * 2);
+    ctx.fillStyle = theme === 'night' ? `${baseColor}55` : `${baseColor}38`;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.strokeStyle = ringColor;
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+  } else if (isDisrupted) {
+    ctx.beginPath();
+    ctx.arc(32, 32, 28, 0, Math.PI * 2);
+    ctx.fillStyle = theme === 'night' ? 'rgba(229,77,98,0.28)' : 'rgba(182,50,69,0.20)';
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.strokeStyle = crimson;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+  }
+
+  // Main disc badge
+  ctx.beginPath();
+  ctx.arc(32, 32, 22.5, 0, Math.PI * 2);
+  if (theme === 'night') {
+    ctx.fillStyle = isDisrupted ? '#2A1219' : '#0F1830';
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.strokeStyle = isDisrupted ? crimson : baseColor;
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = isDisrupted ? crimson : baseColor;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 3.0;
+    ctx.stroke();
+  }
+
+  // Outer bow/bogie accents
+  if (spec.accentStrokes?.length) {
+    ctx.strokeStyle = theme === 'night' ? `${baseColor}DD` : 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = 1.9;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const d of spec.accentStrokes) {
+      ctx.stroke(new Path2D(d));
     }
   }
-  return quads;
-})();
 
-function buildVehiclePolygon(
-  lng: number,
-  lat: number,
-  headingDeg: number,
-  mode: TransportModeKey,
-  scaleDeg: number
-): [number, number][] {
-  // Refined directional top-down silhouettes pointing North (+y)
-  let shape: [number, number][];
-  switch (mode) {
-    case 'AIR':
-      shape = [
-        [0, 1.38], [0.19, 0.34], [1.32, -0.22], [1.26, -0.46],
-        [0.2, -0.1], [0.17, -0.84], [0.62, -1.16], [0.56, -1.32],
-        [0, -1.06], [-0.56, -1.32], [-0.62, -1.16], [-0.17, -0.84],
-        [-0.2, -0.1], [-1.26, -0.46], [-1.32, -0.22], [-0.19, 0.34],
-      ];
-      break;
-    case 'ROAD':
-      shape = [
-        [-0.36, 1.08], [0.36, 1.08], [0.42, 0.56], [0.48, 0.48],
-        [0.48, -1.06], [-0.48, -1.06], [-0.48, 0.48], [-0.42, 0.56],
-      ];
-      break;
-    case 'RAIL':
-      shape = [
-        [-0.28, 1.3], [0.28, 1.3], [0.34, 0.92], [0.34, -1.28],
-        [-0.34, -1.28], [-0.34, 0.92],
-      ];
-      break;
-    default:
-      shape = [
-        [0, 1.48], [0.48, 0.58], [0.48, -1.12], [0.32, -1.36],
-        [-0.32, -1.36], [-0.48, -1.12], [-0.48, 0.58],
-      ];
-      break;
+  // Crisp top-down silhouette pointing North
+  ctx.fillStyle = '#FFFFFF';
+  for (const d of spec.fills) {
+    ctx.fill(new Path2D(d));
   }
-  const rad = (headingDeg * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const cosLat = Math.max(0.28, Math.cos((lat * Math.PI) / 180));
-  return shape.map(([sx, sy]) => {
-    const rx = sx * cos + sy * sin;
-    const ry = -sx * sin + sy * cos;
-    return [lng + (rx * scaleDeg) / cosLat, lat + ry * scaleDeg];
-  });
+
+  // Interior architectural strokes
+  ctx.strokeStyle = theme === 'night' ? (isDisrupted ? '#2A1219' : '#0F1830') : isDisrupted ? crimson : baseColor;
+  ctx.lineWidth = 1.65;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const d of spec.detailStrokes) {
+    ctx.stroke(new Path2D(d));
+  }
+
+  // Tiny forward heading pip at top rim so direction is readable even at small zooms
+  ctx.beginPath();
+  ctx.moveTo(32, 4.2);
+  ctx.lineTo(35.6, 9.6);
+  ctx.lineTo(28.4, 9.6);
+  ctx.closePath();
+  ctx.fillStyle = isDisrupted ? crimson : theme === 'night' ? baseColor : '#FFFFFF';
+  ctx.fill();
+
+  ctx.restore();
+  return ctx.getImageData(0, 0, size, size);
 }
 
-const DEFAULT_VIEW = {
-  longitude: 54,
-  latitude: 20,
-  zoom: 2.05,
-};
-
-const emptySubscribe = () => () => {};
-let cachedWebGL2: boolean | null = null;
-
-function canUseWebGL2(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2', { antialias: true }) || canvas.getContext('webgl2');
-    return Boolean(gl);
-  } catch {
-    return false;
-  }
-}
-
-function getWebGL2Support(): boolean {
-  if (typeof window === 'undefined') return false;
-  if (cachedWebGL2 === null) {
-    cachedWebGL2 = canUseWebGL2();
-  }
-  return cachedWebGL2;
-}
-
-function extractRouteCoords(geom: GeoJSON.Geometry | null | undefined): [number, number][] {
-  if (!geom) return [];
-  if (geom.type === 'LineString') {
-    return (geom.coordinates as [number, number][]).filter(
-      (c) => Array.isArray(c) && Number.isFinite(c[0]) && Number.isFinite(c[1])
-    );
-  }
-  if (geom.type === 'MultiLineString') {
-    const merged: [number, number][] = [];
-    for (const seg of geom.coordinates) {
-      for (const c of seg) {
-        if (Array.isArray(c) && Number.isFinite(c[0]) && Number.isFinite(c[1])) {
-          merged.push([c[0], c[1]]);
-        }
+function registerFreightImages(map: MapLibreMap, theme: ThemeMode): void {
+  const variants: Array<'normal' | 'disrupted' | 'selected'> = ['normal', 'disrupted', 'selected'];
+  for (const mode of ALL_MODES) {
+    for (const variant of variants) {
+      const id = iconImageId(mode, variant);
+      if (map.hasImage(id)) map.removeImage(id);
+      const data = renderFreightIconImageData(mode, theme, variant);
+      if (data) {
+        map.addImage(id, data, { pixelRatio: 2 });
       }
     }
-    return merged;
   }
-  return [];
 }
 
 function parseRoutes(
@@ -372,34 +389,44 @@ function parseRoutes(
   const out: ParsedRoute[] = [];
   for (const f of fc.features) {
     const props = (f.properties ?? {}) as unknown as Record<string, unknown>;
-    const rawCoords = extractRouteCoords(f.geometry as GeoJSON.Geometry | undefined);
-    if (rawCoords.length < 2) continue;
-    const coords = simplifyPolyline(rawCoords, 320);
+    const mode = normalizeMode(String(props.mode ?? props.transport_mode ?? 'SEA'));
+    const rawSegments = extractRouteSegments(f.geometry as GeoJSON.Geometry | undefined, 360);
+    if (rawSegments.length === 0) continue;
+
+    // For AIR routes, replace straight chord with smooth antimeridian-safe great-circle arc.
+    const firstPt = rawSegments[0][0];
+    const lastSeg = rawSegments[rawSegments.length - 1];
+    const lastPt = lastSeg[lastSeg.length - 1];
+    const segments =
+      mode === 'AIR' ? buildGreatCircleSegments(firstPt, lastPt, 48) : rawSegments;
+
     const shipmentId = String(props.shipment_id ?? props.id ?? f.id ?? '');
     const legId = props.leg_id != null ? String(props.leg_id) : undefined;
     const vesselMmsi = props.vessel_mmsi != null ? String(props.vessel_mmsi) : undefined;
     let origin = String(props.origin_locode ?? props.origin ?? '').toUpperCase();
-    let dest = String(props.destination_locode ?? props.dest_locode ?? props.destination ?? '').toUpperCase();
-    if (!origin && lookupNodes.length > 0) {
-      origin = findNearestLocode(coords[0], lookupNodes);
-    }
-    if (!dest && lookupNodes.length > 0) {
-      dest = findNearestLocode(coords[coords.length - 1], lookupNodes);
-    }
-    const mode = normalizeMode(String(props.mode ?? props.transport_mode ?? 'SEA'));
+    let dest = String(
+      props.destination_locode ?? props.dest_locode ?? props.destination ?? ''
+    ).toUpperCase();
+    if (!origin && lookupNodes.length > 0) origin = findNearestLocode(firstPt, lookupNodes);
+    if (!dest && lookupNodes.length > 0) dest = findNearestLocode(lastPt, lookupNodes);
+
     const status = String(props.status ?? '').toUpperCase();
+    const provenance = String(props.provenance ?? 'DERIVED').toUpperCase();
     const disrupted =
       disruptedShipmentIds.has(shipmentId) ||
       status === 'DELAYED' ||
       status === 'DISRUPTED' ||
       Boolean(props.has_alert);
+
     out.push({
       id: String(props.leg_id ?? props.id ?? `${shipmentId}-${origin}-${dest}-${out.length}`),
       shipmentId,
       legId,
       vesselMmsi,
       mode,
-      coords,
+      status,
+      provenance,
+      segments,
       origin,
       dest,
       disrupted,
@@ -409,6 +436,402 @@ function parseRoutes(
   return out;
 }
 
+function emptyFeatureCollection(): GeoJSON.FeatureCollection {
+  return { type: 'FeatureCollection', features: [] };
+}
+
+function ensureSource(map: MapLibreMap, id: string, spec: GeoJSONSourceSpecification): void {
+  if (!map.getSource(id)) {
+    map.addSource(id, spec);
+  }
+}
+
+function setSourceData(map: MapLibreMap, id: string, data: GeoJSON.FeatureCollection): void {
+  const src = map.getSource(id) as GeoJSONSource | undefined;
+  if (src && typeof src.setData === 'function') {
+    src.setData(data);
+  }
+}
+
+function syncBasemapSymbolVisibility(map: MapLibreMap, showLabels: boolean): void {
+  const style = map.getStyle();
+  if (!style?.layers) return;
+  for (const layer of style.layers) {
+    if (layer.id.startsWith('nf-')) continue;
+    if (layer.type === 'symbol') {
+      try {
+        map.setLayoutProperty(layer.id, 'visibility', showLabels ? 'visible' : 'none');
+      } catch {
+        // Ignore read-only or incompatible style layers
+      }
+    }
+  }
+}
+
+function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
+  const night = theme === 'night';
+  const labelColor = night ? '#DCE6F7' : '#1E2430';
+  const labelHalo = night ? 'rgba(9,15,30,0.92)' : 'rgba(255,253,248,0.92)';
+  const casingColor = night ? 'rgba(7,12,24,0.72)' : 'rgba(255,255,255,0.82)';
+
+  ensureSource(map, SRC.terminator, { type: 'geojson', data: emptyFeatureCollection() });
+  ensureSource(map, SRC.routesCompleted, { type: 'geojson', data: emptyFeatureCollection() });
+  ensureSource(map, SRC.routesRemaining, { type: 'geojson', data: emptyFeatureCollection() });
+  ensureSource(map, SRC.chokepoints, { type: 'geojson', data: emptyFeatureCollection() });
+  ensureSource(map, SRC.ports, { type: 'geojson', data: emptyFeatureCollection() });
+  ensureSource(map, SRC.disruptions, { type: 'geojson', data: emptyFeatureCollection() });
+  ensureSource(map, SRC.assets, {
+    type: 'geojson',
+    data: emptyFeatureCollection(),
+    cluster: true,
+    clusterMaxZoom: 3,
+    clusterRadius: 28,
+    clusterProperties: {
+      alertCount: ['+', ['case', ['==', ['get', 'disrupted'], true], 1, 0]],
+    },
+  });
+
+  if (!map.getLayer(LYR.terminatorFill)) {
+    map.addLayer({
+      id: LYR.terminatorFill,
+      type: 'fill',
+      source: SRC.terminator,
+      paint: {
+        'fill-color': night ? '#02050E' : '#1C2A45',
+        'fill-opacity': night ? 0.28 : 0.08,
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.routesSelectedGlow)) {
+    map.addLayer({
+      id: LYR.routesSelectedGlow,
+      type: 'line',
+      source: SRC.routesRemaining,
+      filter: ['==', ['get', 'selected'], true],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 1, 7, 6, 11, 10, 14],
+        'line-opacity': night ? 0.42 : 0.28,
+        'line-blur': 3,
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.routesCasing)) {
+    map.addLayer({
+      id: LYR.routesCasing,
+      type: 'line',
+      source: SRC.routesRemaining,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': casingColor,
+        'line-width': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          1,
+          ['case', ['==', ['get', 'selected'], true], 6.4, 3.8],
+          6,
+          ['case', ['==', ['get', 'selected'], true], 8.8, 5.6],
+          10,
+          ['case', ['==', ['get', 'selected'], true], 11.2, 7.2],
+        ],
+        'line-opacity': night ? 0.72 : 0.9,
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.routesCompleted)) {
+    map.addLayer({
+      id: LYR.routesCompleted,
+      type: 'line',
+      source: SRC.routesCompleted,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          1,
+          ['case', ['==', ['get', 'selected'], true], 3.0, 2.0],
+          6,
+          ['case', ['==', ['get', 'selected'], true], 4.2, 2.8],
+          10,
+          ['case', ['==', ['get', 'selected'], true], 5.2, 3.4],
+        ],
+        'line-opacity': 0.52,
+        'line-dasharray': [2, 2],
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.routesRemaining)) {
+    map.addLayer({
+      id: LYR.routesRemaining,
+      type: 'line',
+      source: SRC.routesRemaining,
+      filter: ['!=', ['get', 'mode'], 'AIR'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          1,
+          ['case', ['==', ['get', 'selected'], true], 4.0, 2.5],
+          6,
+          ['case', ['==', ['get', 'selected'], true], 5.6, 3.6],
+          10,
+          ['case', ['==', ['get', 'selected'], true], 7.0, 4.6],
+        ],
+        'line-opacity': 1.0,
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.routesRemainingAir)) {
+    map.addLayer({
+      id: LYR.routesRemainingAir,
+      type: 'line',
+      source: SRC.routesRemaining,
+      filter: ['==', ['get', 'mode'], 'AIR'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          1,
+          ['case', ['==', ['get', 'selected'], true], 3.4, 2.0],
+          6,
+          ['case', ['==', ['get', 'selected'], true], 4.8, 3.0],
+          10,
+          ['case', ['==', ['get', 'selected'], true], 6.0, 3.8],
+        ],
+        'line-opacity': 0.92,
+        'line-dasharray': [3, 2],
+      },
+    });
+  }
+
+  // Invisible wider hit target for effortless route clicking
+  if (!map.getLayer(LYR.routesHit)) {
+    map.addLayer({
+      id: LYR.routesHit,
+      type: 'line',
+      source: SRC.routesRemaining,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': 'transparent',
+        'line-width': 12,
+        'line-opacity': 0,
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.chokepointsDot)) {
+    map.addLayer({
+      id: LYR.chokepointsDot,
+      type: 'circle',
+      source: SRC.chokepoints,
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 3.5, 5, 5.2],
+        'circle-color': night ? '#D4A032' : '#A7531B',
+        'circle-opacity': 0.85,
+        'circle-stroke-width': 1.4,
+        'circle-stroke-color': night ? '#091021' : '#FFFFFF',
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.chokepointsSymbol)) {
+    map.addLayer({
+      id: LYR.chokepointsSymbol,
+      type: 'symbol',
+      source: SRC.chokepoints,
+      minzoom: 2.2,
+      layout: {
+        'text-field': ['get', 'name'],
+        'text-font': ['Noto Sans Regular'],
+        'text-size': 10,
+        'text-offset': [0, 1.15],
+        'text-anchor': 'top',
+        'text-optional': true,
+      },
+      paint: {
+        'text-color': night ? '#E8C675' : '#7C3E12',
+        'text-halo-color': labelHalo,
+        'text-halo-width': 1.4,
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.portsDot)) {
+    map.addLayer({
+      id: LYR.portsDot,
+      type: 'circle',
+      source: SRC.ports,
+      paint: {
+        'circle-radius': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          1,
+          ['case', ['==', ['get', 'kind'], 'warehouse'], 3.2, 4.0],
+          5,
+          ['case', ['==', ['get', 'kind'], 'warehouse'], 4.2, 5.6],
+          9,
+          ['case', ['==', ['get', 'kind'], 'warehouse'], 5.4, 7.4],
+        ],
+        'circle-color': [
+          'case',
+          ['==', ['get', 'kind'], 'warehouse'],
+          night ? '#8B7FD4' : '#5F509D',
+          ['>=', ['get', 'congestion'], 1.4],
+          night ? '#E54D62' : '#B63245',
+          ['==', ['get', 'isActive'], true],
+          night ? '#509CFF' : '#2E6B9E',
+          night ? '#7C8BA1' : '#69685F',
+        ],
+        'circle-stroke-width': 1.6,
+        'circle-stroke-color': night ? '#0B1224' : '#FFFFFF',
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.portsLabel)) {
+    map.addLayer({
+      id: LYR.portsLabel,
+      type: 'symbol',
+      source: SRC.ports,
+      minzoom: 2.0,
+      layout: {
+        'text-field': ['coalesce', ['get', 'locode'], ['get', 'name']],
+        'text-font': ['Noto Sans Bold'],
+        'text-size': ['interpolate', ['linear'], ['zoom'], 2, 9.5, 6, 11],
+        'text-offset': [0, -1.05],
+        'text-anchor': 'bottom',
+        'text-optional': true,
+      },
+      paint: {
+        'text-color': labelColor,
+        'text-halo-color': labelHalo,
+        'text-halo-width': 1.5,
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.disruptionsOuter)) {
+    map.addLayer({
+      id: LYR.disruptionsOuter,
+      type: 'circle',
+      source: SRC.disruptions,
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 13, 6, 18, 10, 22],
+        'circle-color': night ? '#E54D62' : '#B63245',
+        'circle-opacity': 0.22,
+        'circle-stroke-width': 1.6,
+        'circle-stroke-color': night ? '#FF6B7F' : '#B63245',
+        'circle-stroke-opacity': 0.85,
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.disruptionsCore)) {
+    map.addLayer({
+      id: LYR.disruptionsCore,
+      type: 'circle',
+      source: SRC.disruptions,
+      paint: {
+        'circle-radius': 5.2,
+        'circle-color': night ? '#E54D62' : '#B63245',
+        'circle-stroke-width': 1.8,
+        'circle-stroke-color': '#FFFFFF',
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.clustersCircle)) {
+    map.addLayer({
+      id: LYR.clustersCircle,
+      type: 'circle',
+      source: SRC.assets,
+      filter: ['has', 'point_count'],
+      paint: {
+        'circle-color': [
+          'case',
+          ['>', ['get', 'alertCount'], 0],
+          night ? '#3B1822' : '#FBEAED',
+          night ? '#13213F' : '#FFFFFF',
+        ],
+        'circle-radius': ['step', ['get', 'point_count'], 15, 6, 18, 15, 22],
+        'circle-stroke-width': 2.4,
+        'circle-stroke-color': [
+          'case',
+          ['>', ['get', 'alertCount'], 0],
+          night ? '#E54D62' : '#B63245',
+          night ? '#509CFF' : '#2E6B9E',
+        ],
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.clustersCount)) {
+    map.addLayer({
+      id: LYR.clustersCount,
+      type: 'symbol',
+      source: SRC.assets,
+      filter: ['has', 'point_count'],
+      layout: {
+        'text-field': ['get', 'point_count_abbreviated'],
+        'text-font': ['Noto Sans Bold'],
+        'text-size': 11,
+        'text-allow-overlap': true,
+      },
+      paint: {
+        'text-color': [
+          'case',
+          ['>', ['get', 'alertCount'], 0],
+          night ? '#FF9AA8' : '#8F1D2C',
+          night ? '#E6EEFA' : '#1C1B18',
+        ],
+      },
+    });
+  }
+
+  if (!map.getLayer(LYR.assetsIcon)) {
+    map.addLayer({
+      id: LYR.assetsIcon,
+      type: 'symbol',
+      source: SRC.assets,
+      filter: ['!', ['has', 'point_count']],
+      layout: {
+        'icon-image': ['get', 'iconId'],
+        'icon-size': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          1,
+          ['case', ['==', ['get', 'selected'], true], 0.72, 0.56],
+          4,
+          ['case', ['==', ['get', 'selected'], true], 0.9, 0.74],
+          8,
+          ['case', ['==', ['get', 'selected'], true], 1.08, 0.9],
+        ],
+        'icon-rotate': ['get', 'heading'],
+        'icon-rotation-alignment': 'map',
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+      },
+    });
+  }
+}
+
 export default function GlobeMap({
   activeLayers,
   projection,
@@ -416,7 +839,9 @@ export default function GlobeMap({
   selectedShipmentId = null,
   modeFilter = 'ALL',
   flyToLocation = null,
+  focusTarget = null,
   refreshKey = 0,
+  onModeFilterChange,
   onEntityClick,
   onEntityCountChange,
   onLayerCountsChange,
@@ -424,19 +849,17 @@ export default function GlobeMap({
   onViewStateChange,
 }: GlobeMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const deckCanvasRef = useRef<HTMLCanvasElement>(null);
-  const fallbackCanvasRef = useRef<HTMLCanvasElement>(null);
-
-  const deckRef = useRef<Deck<GlobeView | MapView> | null>(null);
-  const viewStateRef = useRef<{ longitude: number; latitude: number; zoom: number }>({
-    ...DEFAULT_VIEW,
-  });
-  const viewEmitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const hoverCoordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
+  const mapRef = useRef<MapLibreMap | null>(null);
+  const styleReadyRef = useRef(false);
+  const fallbackUsedRef = useRef(false);
+  const currentStyleThemeRef = useRef<ThemeMode>(theme);
+  const projectionRef = useRef<MapProjection>(projection);
+  const themeRef = useRef<ThemeMode>(theme);
   const reducedMotion = useReducedMotionPref();
-  const webglOk = useSyncExternalStore(emptySubscribe, getWebGL2Support, () => false);
-  const [landGeo, setLandGeo] = useState<GeoJSON.FeatureCollection | null>(null);
+
+  const [styleVersion, setStyleVersion] = useState(0);
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [legendExpanded, setLegendExpanded] = useState(true);
   const [routesFc, setRoutesFc] = useState<RouteFeatureCollection | null>(null);
   const [portsFc, setPortsFc] = useState<PortFeatureCollection | null>(null);
   const [warehousesFc, setWarehousesFc] = useState<WarehouseFeatureCollection | null>(null);
@@ -444,25 +867,38 @@ export default function GlobeMap({
   const [openAlerts, setOpenAlerts] = useState<Alert[]>([]);
   const [snapshotPositions, setSnapshotPositions] = useState<PositionOut[]>([]);
   const [ssePositions, setSsePositions] = useState<PositionReport[]>([]);
-  const [zoomBucket, setZoomBucket] = useState<number>(2);
-  const [hoverTip, setHoverTip] = useState<{
-    x: number;
-    y: number;
-    title: string;
-    lane?: string;
-    meta?: string;
-    accent?: string;
-  } | null>(null);
-  const [selectedFeature, setSelectedFeature] = useState<{
-    title: string;
-    subtitle?: string;
-    details: Array<{ label: string; value: string }>;
-    accent?: string;
-    kind: string;
-  } | null>(null);
+  const [hoverTip, setHoverTip] = useState<HoverTipState | null>(null);
+  const [selectedInfo, setSelectedInfo] = useState<SelectedInfoState | null>(null);
 
   const sseThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestSseMapRef = useRef<Record<string, PositionReport>>({});
+  const hoverCoordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevModeFilterRef = useRef<TransportModeFilter>(modeFilter);
+
+  // Refs to keep MapLibre event listeners free of stale closures
+  const onEntityClickRef = useRef(onEntityClick);
+  const onMouseCoordsRef = useRef(onMouseCoords);
+  const onViewStateChangeRef = useRef(onViewStateChange);
+  const activeLayersRef = useRef(activeLayers);
+
+  useEffect(() => {
+    projectionRef.current = projection;
+  }, [projection]);
+  useEffect(() => {
+    themeRef.current = theme;
+  }, [theme]);
+  useEffect(() => {
+    onEntityClickRef.current = onEntityClick;
+  }, [onEntityClick]);
+  useEffect(() => {
+    onMouseCoordsRef.current = onMouseCoords;
+  }, [onMouseCoords]);
+  useEffect(() => {
+    onViewStateChangeRef.current = onViewStateChange;
+  }, [onViewStateChange]);
+  useEffect(() => {
+    activeLayersRef.current = activeLayers;
+  }, [activeLayers]);
 
   const handlePositionsUpdate = useCallback((next: Record<string, PositionReport>) => {
     latestSseMapRef.current = next;
@@ -476,7 +912,6 @@ export default function GlobeMap({
   useEffect(() => {
     return () => {
       if (sseThrottleTimerRef.current) clearTimeout(sseThrottleTimerRef.current);
-      if (viewEmitTimerRef.current) clearTimeout(viewEmitTimerRef.current);
       if (hoverCoordTimerRef.current) clearTimeout(hoverCoordTimerRef.current);
     };
   }, []);
@@ -487,35 +922,9 @@ export default function GlobeMap({
     onPositionsUpdate: handlePositionsUpdate,
   });
 
-  const graticuleGeo = useMemo(() => buildGraticuleGeoJson(), []);
-  const terminatorGeo = useMemo(() => computeSolarTerminator(new Date()), []);
-  const cfg = useMemo(() => getGlobeLightingConfig(theme), [theme]);
-  const normalizedLandFill = useMemo(
-    () => (landGeo ? normalizeWorldLandForFill(landGeo, projection) : null),
-    [landGeo, projection]
-  );
-  const coastlineSegments = useMemo(
-    () => (landGeo ? extractCoastlineSegments(landGeo) : []),
-    [landGeo]
-  );
-
+  // Load real backend map datasets
   useEffect(() => {
     let cancelled = false;
-    fetch('/data/world-land-110m.geojson')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((json: GeoJSON.FeatureCollection | null) => {
-        if (!cancelled && json) setLandGeo(json);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Load ONLY real backend map datasets
-  useEffect(() => {
-    let cancelled = false;
-
     async function fetchMapData() {
       if (!hasToken()) return;
       const [rRoutes, rPorts, rWh, rDis, rAlerts, rSnap] = await Promise.allSettled([
@@ -527,7 +936,6 @@ export default function GlobeMap({
         getPositionsSnapshot(),
       ]);
       if (cancelled) return;
-
       if (rRoutes.status === 'fulfilled') setRoutesFc(rRoutes.value);
       if (rPorts.status === 'fulfilled') setPortsFc(rPorts.value);
       if (rWh.status === 'fulfilled') setWarehousesFc(rWh.value);
@@ -586,7 +994,6 @@ export default function GlobeMap({
     [routesFc, disruptedShipmentIds, lookupNodes]
   );
 
-  // Build exact backend lookup indices matching legacy GlobeMap (leg_id / vessel_mmsi -> shipmentId & route)
   const routeLookup = useMemo(() => {
     const byLeg = new Map<string, ParsedRoute>();
     const byVessel = new Map<string, ParsedRoute>();
@@ -594,12 +1001,100 @@ export default function GlobeMap({
     for (const r of allRoutes) {
       if (r.legId) byLeg.set(r.legId, r);
       if (r.vesselMmsi) byVessel.set(r.vesselMmsi, r);
-      if (r.shipmentId && !byShipment.has(r.shipmentId)) {
-        byShipment.set(r.shipmentId, r);
-      }
+      if (r.shipmentId && !byShipment.has(r.shipmentId)) byShipment.set(r.shipmentId, r);
     }
     return { byLeg, byVessel, byShipment };
   }, [allRoutes]);
+
+  // All live + route-derived assets (unfiltered by mode so legend shows true counts per mode!)
+  const allAssets = useMemo<LiveAssetDatum[]>(() => {
+    const out: LiveAssetDatum[] = [];
+    const coveredShipments = new Set<string>();
+    const sourceList = ssePositions.length > 0 ? ssePositions : snapshotPositions;
+
+    for (const pos of sourceList) {
+      const raw = pos as unknown as Record<string, unknown>;
+      const rawLat = Number(raw.lat ?? raw.latitude);
+      const rawLng = Number(raw.lon ?? raw.longitude);
+      if (!Number.isFinite(rawLat) || !Number.isFinite(rawLng)) continue;
+
+      const assetId = String(pos.asset_id ?? '');
+      const rawShipmentId = raw.shipment_id ? String(raw.shipment_id) : '';
+      const matchedRoute =
+        (rawShipmentId && routeLookup.byShipment.get(rawShipmentId)) ||
+        routeLookup.byLeg.get(assetId) ||
+        routeLookup.byVessel.get(assetId) ||
+        undefined;
+
+      const resolvedMode = matchedRoute?.mode ?? normalizeMode(pos.asset_type);
+      let lng = rawLng;
+      let lat = rawLat;
+      let heading = Number(pos.heading_deg ?? 0);
+      let completedSegments: [number, number][][] = [];
+      let remainingSegments: [number, number][][] = matchedRoute?.segments ?? [];
+
+      if (matchedRoute && matchedRoute.segments.length > 0) {
+        const split = projectAndSplitRoute(matchedRoute.segments, rawLng, rawLat);
+        if (split && split.distSq < 25) {
+          lng = split.lng;
+          lat = split.lat;
+          completedSegments = split.completed;
+          remainingSegments = split.remaining;
+          if (!Number.isFinite(heading) || heading === 0) heading = split.heading;
+        }
+      }
+
+      const finalShipmentId = rawShipmentId || matchedRoute?.shipmentId || '';
+      if (finalShipmentId) coveredShipments.add(finalShipmentId);
+
+      out.push({
+        id: assetId || `pos-${out.length}`,
+        shipmentId: finalShipmentId,
+        linked: Boolean(finalShipmentId),
+        mode: resolvedMode,
+        lng,
+        lat,
+        heading: Number.isFinite(heading) ? heading : 0,
+        label: finalShipmentId ? shortRef(finalShipmentId) : assetId || 'Live asset',
+        lane: matchedRoute?.label || `${MODE_DISPLAY_META[resolvedMode].label} corridor`,
+        speedKnots:
+          pos.speed_knots != null && Number.isFinite(Number(pos.speed_knots))
+            ? Number(pos.speed_knots)
+            : null,
+        provenance: String(pos.provenance || 'REAL').toUpperCase(),
+        disrupted: finalShipmentId ? disruptedShipmentIds.has(finalShipmentId) : false,
+        completedSegments,
+        remainingSegments,
+      });
+    }
+
+    // Add route midpoint markers for shipments that have corridor geometry but no live ping yet
+    for (const r of allRoutes) {
+      if (r.shipmentId && coveredShipments.has(r.shipmentId)) continue;
+      const mid = routeMidpoint(r.segments);
+      if (!mid) continue;
+      const split = projectAndSplitRoute(r.segments, mid[0], mid[1]);
+      out.push({
+        id: `route-asset-${r.id}`,
+        shipmentId: r.shipmentId,
+        linked: Boolean(r.shipmentId),
+        mode: r.mode,
+        lng: split?.lng ?? mid[0],
+        lat: split?.lat ?? mid[1],
+        heading: split?.heading ?? 0,
+        label: r.shipmentId ? shortRef(r.shipmentId) : r.label,
+        lane: r.label,
+        speedKnots: null,
+        provenance: r.provenance,
+        disrupted: r.disrupted,
+        completedSegments: split?.completed ?? [],
+        remainingSegments: split?.remaining ?? r.segments,
+      });
+      if (r.shipmentId) coveredShipments.add(r.shipmentId);
+    }
+
+    return out;
+  }, [ssePositions, snapshotPositions, routeLookup, allRoutes, disruptedShipmentIds]);
 
   const visibleRoutes = useMemo(() => {
     return allRoutes.filter((r) => {
@@ -609,43 +1104,16 @@ export default function GlobeMap({
       if (!activeLayers.routes && r.mode !== 'AIR') return false;
       return true;
     });
-  }, [allRoutes, activeLayers.flights, activeLayers.maritime, activeLayers.routes, modeFilter]);
+  }, [allRoutes, modeFilter, activeLayers.flights, activeLayers.maritime, activeLayers.routes]);
 
-  const surfaceRoutes = useMemo(
-    () => visibleRoutes.filter((r) => r.mode !== 'AIR'),
-    [visibleRoutes]
-  );
-
-  const airRoutes = useMemo(
-    () => visibleRoutes.filter((r) => r.mode === 'AIR'),
-    [visibleRoutes]
-  );
-
-  const airArcs = useMemo<AirArcDatum[]>(() => {
-    const pairCounts = new Map<string, number>();
-    const out: AirArcDatum[] = [];
-    for (const r of airRoutes) {
-      if (r.coords.length < 2) continue;
-      const src = r.coords[0];
-      const dst = r.coords[r.coords.length - 1];
-      const key = `${src[0].toFixed(1)},${src[1].toFixed(1)}->${dst[0].toFixed(1)},${dst[1].toFixed(1)}`;
-      const seen = pairCounts.get(key) ?? 0;
-      pairCounts.set(key, seen + 1);
-      const tilt = seen === 0 ? 0 : (seen % 2 === 1 ? 1 : -1) * Math.ceil(seen / 2) * 5;
-      out.push({
-        id: `arc-${r.id}`,
-        shipmentId: r.shipmentId,
-        mode: 'AIR',
-        sourcePosition: src,
-        targetPosition: dst,
-        height: computeAirArcHeight(src, dst),
-        tilt,
-        disrupted: r.disrupted,
-        label: r.label,
-      });
-    }
-    return out;
-  }, [airRoutes]);
+  const visibleAssets = useMemo(() => {
+    return allAssets.filter((a) => {
+      if (modeFilter !== 'ALL' && a.mode !== modeFilter) return false;
+      if (a.mode === 'AIR' && !activeLayers.flights && modeFilter === 'ALL') return false;
+      if (a.mode === 'SEA' && !activeLayers.maritime) return false;
+      return true;
+    });
+  }, [allAssets, modeFilter, activeLayers.flights, activeLayers.maritime]);
 
   const activePortsOnly = Boolean(activeLayers.active_ports_only);
 
@@ -697,1090 +1165,959 @@ export default function GlobeMap({
     return items;
   }, [portsFc, warehousesFc, allRoutes, activePortsOnly]);
 
-  const disruptionNodes = useMemo<DisruptionNode[]>(() => {
-    if (!activeLayers.disruptions) return [];
-    const nodes: DisruptionNode[] = [];
-
+  const disruptionNodes = useMemo<DisruptionDatum[]>(() => {
+    const nodes: DisruptionDatum[] = [];
     for (const a of openAlerts) {
       const rt = routeLookup.byShipment.get(a.shipment_id);
-      if (rt && rt.coords.length >= 2) {
-        const mid = interpolateAlongPolyline(rt.coords, 0.52);
-        if (mid) {
-          nodes.push({
-            id: a.id,
-            lng: mid.lng,
-            lat: mid.lat,
-            severity: a.severity,
-            label: (a.disruption_type || 'Active alert').replaceAll('_', ' '),
-            shipmentId: a.shipment_id,
-          });
-        }
+      const mid = rt ? routeMidpoint(rt.segments) : null;
+      if (mid) {
+        nodes.push({
+          id: a.id,
+          lng: mid[0],
+          lat: mid[1],
+          severity: a.severity,
+          label: (a.disruption_type || 'Active alert').replaceAll('_', ' '),
+          shipmentId: a.shipment_id,
+        });
       }
     }
-
     for (const d of disruptions) {
       const rt = routeLookup.byShipment.get(d.shipment_id);
-      if (rt && rt.coords.length >= 2) {
-        const mid = interpolateAlongPolyline(rt.coords, 0.48);
-        if (mid && !nodes.some((n) => n.shipmentId === d.shipment_id)) {
-          nodes.push({
-            id: d.id,
-            lng: mid.lng,
-            lat: mid.lat,
-            severity: 'HIGH',
-            label: d.description || (d.disruption_type || 'Disruption').replaceAll('_', ' '),
-            shipmentId: d.shipment_id,
-          });
-        }
+      const mid = rt ? routeMidpoint(rt.segments) : null;
+      if (mid && !nodes.some((n) => n.shipmentId === d.shipment_id)) {
+        nodes.push({
+          id: d.id,
+          lng: mid[0],
+          lat: mid[1],
+          severity: 'HIGH',
+          label: d.description || (d.disruption_type || 'Disruption').replaceAll('_', ' '),
+          shipmentId: d.shipment_id,
+        });
       }
     }
     return nodes;
-  }, [activeLayers.disruptions, openAlerts, disruptions, routeLookup]);
+  }, [openAlerts, disruptions, routeLookup]);
 
-  // Resolve real live SSE / snapshot positions -> true shipmentId & snapped route heading
-  const liveAssets = useMemo<LiveAssetDatum[]>(() => {
-    const out: LiveAssetDatum[] = [];
-    const coveredShipments = new Set<string>();
+  // Mode counts for readable top-right legend
+  const modeCounts = useMemo(() => {
+    const counts: Record<TransportModeKey, { total: number; alerts: number }> = {
+      SEA: { total: 0, alerts: 0 },
+      AIR: { total: 0, alerts: 0 },
+      ROAD: { total: 0, alerts: 0 },
+      RAIL: { total: 0, alerts: 0 },
+    };
+    for (const a of allAssets) {
+      counts[a.mode].total += 1;
+      if (a.disrupted) counts[a.mode].alerts += 1;
+    }
+    return counts;
+  }, [allAssets]);
 
-    const resolveRecord = (pos: PositionReport | PositionOut) => {
-      const raw = pos as unknown as Record<string, unknown>;
-      const rawLat = Number(raw.lat ?? raw.latitude);
-      const rawLng = Number(raw.lon ?? raw.longitude);
-      if (!Number.isFinite(rawLat) || !Number.isFinite(rawLng)) return;
+  // Emit counts upward to Control Tower header & LayerPanel
+  useEffect(() => {
+    onEntityCountChange?.(visibleAssets.length);
+  }, [visibleAssets.length, onEntityCountChange]);
 
-      const assetId = String(pos.asset_id ?? '');
-      const rawShipmentId = raw.shipment_id ? String(raw.shipment_id) : '';
-      const matchedRoute =
-        (rawShipmentId && routeLookup.byShipment.get(rawShipmentId)) ||
-        routeLookup.byLeg.get(assetId) ||
-        routeLookup.byVessel.get(assetId) ||
-        undefined;
+  useEffect(() => {
+    onLayerCountsChange?.({
+      maritime: allAssets.filter((a) => a.mode === 'SEA').length,
+      routes: allRoutes.filter((r) => r.mode !== 'AIR').length,
+      ports: portsFc?.features?.length ?? 0,
+      active_ports_only: portData.filter((p) => p.kind === 'port' && p.isActive).length,
+      disruptions: disruptionNodes.length,
+      flights: allRoutes.filter((r) => r.mode === 'AIR').length,
+      weather: 0,
+    });
+  }, [allAssets, allRoutes, portsFc, portData, disruptionNodes.length, onLayerCountsChange]);
 
-      const resolvedMode = matchedRoute?.mode ?? normalizeMode(pos.asset_type);
-      if (modeFilter !== 'ALL' && resolvedMode !== modeFilter) return;
-      if (resolvedMode === 'AIR' && !activeLayers.flights && modeFilter === 'ALL') return;
-      if (resolvedMode === 'SEA' && !activeLayers.maritime) return;
+  // Build GeoJSON collections for MapLibre sources
+  const routeCollections = useMemo(() => {
+    const completedFeatures: GeoJSON.Feature[] = [];
+    const remainingFeatures: GeoJSON.Feature[] = [];
 
-      let lng = rawLng;
-      let lat = rawLat;
-      let heading = Number(pos.heading_deg ?? 0);
+    const assetSplitByShipment = new Map<string, LiveAssetDatum>();
+    for (const a of visibleAssets) {
+      if (a.shipmentId && !assetSplitByShipment.has(a.shipmentId)) {
+        assetSplitByShipment.set(a.shipmentId, a);
+      }
+    }
 
-      // Snap onto real route geometry for clean alignment & accurate bearing
-      if (matchedRoute && matchedRoute.coords.length >= 2) {
-        const snapped = projectPointOntoRoute(matchedRoute.coords, rawLng, rawLat);
-        if (snapped && snapped.distSq < 16) {
-          lng = snapped.lng;
-          lat = snapped.lat;
-          if (!Number.isFinite(heading) || heading === 0) {
-            heading = snapped.heading;
+    for (const r of visibleRoutes) {
+      const selected = Boolean(selectedShipmentId && r.shipmentId === selectedShipmentId);
+      const color = getTrajectoryHex(r.mode, theme, r.disrupted);
+      const baseProps = {
+        id: r.id,
+        shipmentId: r.shipmentId,
+        mode: r.mode,
+        label: r.label,
+        disrupted: r.disrupted,
+        selected,
+        color,
+        provenance: r.provenance,
+      };
+
+      const live = r.shipmentId ? assetSplitByShipment.get(r.shipmentId) : undefined;
+      if (live && (live.completedSegments.length > 0 || live.remainingSegments.length > 0)) {
+        for (const seg of live.completedSegments) {
+          if (seg.length >= 2) {
+            completedFeatures.push({
+              type: 'Feature',
+              properties: baseProps,
+              geometry: { type: 'LineString', coordinates: seg },
+            });
+          }
+        }
+        for (const seg of live.remainingSegments) {
+          if (seg.length >= 2) {
+            remainingFeatures.push({
+              type: 'Feature',
+              properties: baseProps,
+              geometry: { type: 'LineString', coordinates: seg },
+            });
+          }
+        }
+      } else {
+        for (const seg of r.segments) {
+          if (seg.length >= 2) {
+            remainingFeatures.push({
+              type: 'Feature',
+              properties: baseProps,
+              geometry: { type: 'LineString', coordinates: seg },
+            });
           }
         }
       }
+    }
 
-      const finalShipmentId = rawShipmentId || matchedRoute?.shipmentId || '';
-      const linked = Boolean(finalShipmentId);
-      if (finalShipmentId) coveredShipments.add(finalShipmentId);
+    return {
+      completed: { type: 'FeatureCollection', features: completedFeatures } as GeoJSON.FeatureCollection,
+      remaining: { type: 'FeatureCollection', features: remainingFeatures } as GeoJSON.FeatureCollection,
+    };
+  }, [visibleRoutes, visibleAssets, selectedShipmentId, theme]);
 
-      out.push({
-        id: assetId || `pos-${out.length}`,
-        shipmentId: finalShipmentId,
-        linked,
-        mode: resolvedMode,
-        lng,
-        lat,
-        heading: Number.isFinite(heading) ? heading : 0,
-        label: finalShipmentId ? shortRef(finalShipmentId) : assetId || 'Live Asset',
-        lane: matchedRoute?.label || `${resolvedMode} asset`,
-        speedKnots: pos.speed_knots != null && Number.isFinite(Number(pos.speed_knots)) ? Number(pos.speed_knots) : null,
-        provenance: String(pos.provenance || 'REAL'),
-        disrupted: finalShipmentId ? disruptedShipmentIds.has(finalShipmentId) : false,
+  const assetsGeoJson = useMemo<GeoJSON.FeatureCollection>(
+    () => ({
+      type: 'FeatureCollection',
+      features: visibleAssets.map((a) => {
+        const selected = Boolean(selectedShipmentId && a.shipmentId === selectedShipmentId);
+        const variant: 'normal' | 'disrupted' | 'selected' = selected
+          ? 'selected'
+          : a.disrupted
+            ? 'disrupted'
+            : 'normal';
+        return {
+          type: 'Feature',
+          properties: {
+            id: a.id,
+            shipmentId: a.shipmentId,
+            mode: a.mode,
+            heading: a.heading,
+            label: a.label,
+            lane: a.lane,
+            speedKnots: a.speedKnots,
+            provenance: a.provenance,
+            disrupted: a.disrupted,
+            selected,
+            iconId: iconImageId(a.mode, variant),
+          },
+          geometry: { type: 'Point', coordinates: [a.lng, a.lat] },
+        };
+      }),
+    }),
+    [visibleAssets, selectedShipmentId]
+  );
+
+  const portsGeoJson = useMemo<GeoJSON.FeatureCollection>(
+    () => ({
+      type: 'FeatureCollection',
+      features: activeLayers.ports
+        ? portData.map((p) => ({
+            type: 'Feature',
+            properties: {
+              id: p.id,
+              locode: p.locode,
+              name: p.name,
+              congestion: p.congestion,
+              isActive: p.isActive,
+              kind: p.kind,
+            },
+            geometry: { type: 'Point', coordinates: [p.lng, p.lat] },
+          }))
+        : [],
+    }),
+    [activeLayers.ports, portData]
+  );
+
+  const chokepointsGeoJson = useMemo<GeoJSON.FeatureCollection>(
+    () => ({
+      type: 'FeatureCollection',
+      features:
+        activeLayers.chokepoints !== false
+          ? MAJOR_CHOKEPOINTS.map((c) => ({
+              type: 'Feature',
+              properties: { id: c.id, name: c.name, region: c.region },
+              geometry: { type: 'Point', coordinates: [c.lng, c.lat] },
+            }))
+          : [],
+    }),
+    [activeLayers.chokepoints]
+  );
+
+  const disruptionsGeoJson = useMemo<GeoJSON.FeatureCollection>(
+    () => ({
+      type: 'FeatureCollection',
+      features: activeLayers.disruptions
+        ? disruptionNodes.map((d) => ({
+            type: 'Feature',
+            properties: {
+              id: d.id,
+              shipmentId: d.shipmentId,
+              severity: d.severity,
+              label: d.label,
+            },
+            geometry: { type: 'Point', coordinates: [d.lng, d.lat] },
+          }))
+        : [],
+    }),
+    [activeLayers.disruptions, disruptionNodes]
+  );
+
+  const terminatorGeoJson = useMemo<GeoJSON.FeatureCollection>(() => {
+    if (!activeLayers.day_night) return emptyFeatureCollection();
+    return { type: 'FeatureCollection', features: [computeSolarTerminator(new Date())] };
+  }, [activeLayers.day_night]);
+
+  // Keep latest GeoJSON collections in a ref so style.load flushes them immediately
+  // without waiting for MapLibre's isStyleLoaded() (which returns false during tile fetches).
+  const latestDataRef = useRef({
+    terminator: terminatorGeoJson,
+    completed: routeCollections.completed,
+    remaining: routeCollections.remaining,
+    chokepoints: chokepointsGeoJson,
+    ports: portsGeoJson,
+    disruptions: disruptionsGeoJson,
+    assets: assetsGeoJson,
+  });
+
+  useEffect(() => {
+    latestDataRef.current = {
+      terminator: terminatorGeoJson,
+      completed: routeCollections.completed,
+      remaining: routeCollections.remaining,
+      chokepoints: chokepointsGeoJson,
+      ports: portsGeoJson,
+      disruptions: disruptionsGeoJson,
+      assets: assetsGeoJson,
+    };
+  }, [
+    terminatorGeoJson,
+    routeCollections,
+    chokepointsGeoJson,
+    portsGeoJson,
+    disruptionsGeoJson,
+    assetsGeoJson,
+  ]);
+
+  // Fit bounds helper for visible routes/assets
+  const fitVisibleBounds = useCallback(
+    (routes = visibleRoutes, assets = visibleAssets, mode: TransportModeFilter = modeFilter) => {
+      const map = mapRef.current;
+      if (!map) return;
+      const pts: [number, number][] = [];
+      for (const a of assets) pts.push([a.lng, a.lat]);
+      for (const r of routes) {
+        for (const seg of r.segments) {
+          for (let i = 0; i < seg.length; i += Math.max(1, Math.floor(seg.length / 8))) {
+            pts.push(seg[i]);
+          }
+          pts.push(seg[seg.length - 1]);
+        }
+      }
+      const bounds = computeGeoBounds(pts, 3.0);
+      if (!bounds) {
+        map.flyTo({
+          center: GLOBAL_CAMERA.center,
+          zoom: GLOBAL_CAMERA.zoom,
+          pitch: projectionRef.current === 'globe' ? GLOBAL_CAMERA.globePitch : GLOBAL_CAMERA.flatPitch,
+          duration: reducedMotion ? 0 : 750,
+        });
+        return;
+      }
+      map.fitBounds(bounds, {
+        padding: { top: 68, bottom: 72, left: 64, right: 204 },
+        maxZoom: mode === 'AIR' ? 4.4 : 6.2,
+        duration: reducedMotion ? 0 : 750,
       });
+    },
+    [visibleRoutes, visibleAssets, modeFilter, reducedMotion]
+  );
+
+  // Initialize single persistent MapLibre GL v6 instance
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || mapRef.current) return;
+
+    let map: MapLibreMap;
+    try {
+      map = new MapLibreMap({
+        container,
+        style: MAP_STYLE_URLS[themeRef.current],
+        center: GLOBAL_CAMERA.center,
+        zoom: GLOBAL_CAMERA.zoom,
+        minZoom: 1.0,
+        maxZoom: 16,
+        pitch: projectionRef.current === 'globe' ? GLOBAL_CAMERA.globePitch : GLOBAL_CAMERA.flatPitch,
+        renderWorldCopies: false,
+        attributionControl: false,
+      });
+    } catch (err) {
+      setWebglError(err instanceof Error ? err.message : 'Unable to initialize WebGL map.');
+      return;
+    }
+
+    mapRef.current = map;
+    currentStyleThemeRef.current = themeRef.current;
+
+    const hydrateStyle = () => {
+      styleReadyRef.current = true;
+      try {
+        map.setProjection({ type: projectionRef.current === 'globe' ? 'globe' : 'mercator' });
+      } catch {
+        // Ignore if style lacks projection support
+      }
+      try {
+        map.setSky(buildSkyConfig(themeRef.current, projectionRef.current));
+      } catch {
+        // Ignore sky errors on legacy styles
+      }
+      registerFreightImages(map, themeRef.current);
+      ensureOperationalLayers(map, themeRef.current);
+
+      // Flush latest datasets immediately on style.load (critical for Night mode & initial paint)
+      const d = latestDataRef.current;
+      setSourceData(map, SRC.terminator, d.terminator);
+      setSourceData(map, SRC.routesCompleted, d.completed);
+      setSourceData(map, SRC.routesRemaining, d.remaining);
+      setSourceData(map, SRC.chokepoints, d.chokepoints);
+      setSourceData(map, SRC.ports, d.ports);
+      setSourceData(map, SRC.disruptions, d.disruptions);
+      setSourceData(map, SRC.assets, d.assets);
+
+      const showLabels = activeLayersRef.current.labels !== false;
+      syncBasemapSymbolVisibility(map, showLabels);
+      const labelVis = showLabels ? 'visible' : 'none';
+      for (const lid of [LYR.portsLabel, LYR.chokepointsSymbol]) {
+        if (map.getLayer(lid)) map.setLayoutProperty(lid, 'visibility', labelVis);
+      }
+      setStyleVersion((v) => v + 1);
     };
 
-    const sourceList = ssePositions.length > 0 ? ssePositions : snapshotPositions;
-    for (const pos of sourceList) resolveRecord(pos);
+    map.on('style.load', hydrateStyle);
 
-    // Ensure every visible backend corridor without a live packet still shows its clickable freight marker
-    for (const r of visibleRoutes) {
-      if (r.shipmentId && coveredShipments.has(r.shipmentId)) continue;
-      const p = interpolateAlongPolyline(r.coords, 0.56);
-      if (!p) continue;
-      if (r.shipmentId) coveredShipments.add(r.shipmentId);
-      out.push({
-        id: `route-asset-${r.id}`,
-        shipmentId: r.shipmentId,
-        linked: Boolean(r.shipmentId),
-        mode: r.mode,
-        lng: p.lng,
-        lat: p.lat,
-        heading: p.heading,
-        label: shortRef(r.shipmentId),
-        lane: r.label,
-        speedKnots: null,
-        provenance: 'DERIVED',
-        disrupted: r.disrupted,
-      });
-    }
-
-    return out;
-  }, [
-    ssePositions,
-    snapshotPositions,
-    visibleRoutes,
-    routeLookup,
-    modeFilter,
-    activeLayers.flights,
-    activeLayers.maritime,
-    disruptedShipmentIds,
-  ]);
-
-  useEffect(() => {
-    onEntityCountChange?.(liveAssets.length);
-    onLayerCountsChange?.({
-      maritime:
-        liveAssets.filter((a) => a.mode === 'SEA').length ||
-        allRoutes.filter((r) => r.mode === 'SEA').length,
-      routes: allRoutes.length,
-      ports: portsFc?.features?.length ?? 0,
-      active_ports_only: portData.filter((p) => p.isActive).length,
-      disruptions: disruptionNodes.length,
-      weather: 0,
-      flights: allRoutes.filter((r) => r.mode === 'AIR').length,
-    });
-  }, [liveAssets, allRoutes, portsFc, portData, disruptionNodes, onEntityCountChange, onLayerCountsChange]);
-
-  // Smooth zoom-proportional silhouette size (crisp and legible at default zoom, never bloated)
-  const iconScaleDeg = useMemo(() => {
-    return Math.max(0.28, Math.min(2.1, 4.9 / Math.pow(2, Math.max(0.85, zoomBucket))));
-  }, [zoomBucket]);
-
-  const deckLayers = useMemo(() => {
-    const hasSelection = Boolean(selectedShipmentId);
-    const layers = [];
-
-    layers.push(
-      new SolidPolygonLayer({
-        id: 'ocean-sphere',
-        data: OCEAN_SPHERE_QUADS,
-        getPolygon: (d: { polygon: [number, number][] }) => d.polygon,
-        getFillColor: cfg.oceanRgba,
-        extruded: false,
-        stroked: false,
-        filled: true,
-        opacity: 1,
-        parameters:
-          projection === 'globe'
-            ? {
-                depthWriteEnabled: true,
-                depthCompare: 'less-equal',
-              }
-            : { depthWriteEnabled: false },
-        material: {
-          ambient: cfg.material.ambient,
-          diffuse: cfg.material.diffuse,
-          shininess: cfg.material.shininess,
-          specularColor: cfg.material.specularColor,
-        },
-      })
-    );
-
-    if (normalizedLandFill) {
-      layers.push(
-        new GeoJsonLayer({
-          id: 'world-land',
-          data: normalizedLandFill,
-          filled: true,
-          stroked: false,
-          getFillColor: cfg.landRgba,
-          parameters: {
-            cullMode: projection === 'globe' ? 'back' : 'none',
-            depthWriteEnabled: false,
-            depthCompare: 'always',
-          },
-          material: {
-            ambient: cfg.landMaterial.ambient,
-            diffuse: cfg.landMaterial.diffuse,
-            shininess: cfg.landMaterial.shininess,
-            specularColor: cfg.landMaterial.specularColor,
-          },
-        })
-      );
-    }
-
-    if (coastlineSegments.length > 0) {
-      layers.push(
-        new PathLayer<LngLat[]>({
-          id: 'world-coastlines',
-          data: coastlineSegments,
-          getPath: (d) => d,
-          getColor: cfg.coastlineRgba,
-          getWidth: theme === 'night' ? 1.05 : 0.95,
-          widthUnits: 'pixels',
-          pickable: false,
-          parameters: {
-            depthWriteEnabled: false,
-            depthCompare: 'less-equal',
-          },
-        })
-      );
-    }
-
-    layers.push(
-      new GeoJsonLayer({
-        id: 'globe-graticule',
-        data: graticuleGeo,
-        stroked: true,
-        filled: false,
-        getLineColor: cfg.graticuleRgba,
-        getLineWidth: 0.55,
-        lineWidthUnits: 'pixels',
-        parameters: {
-          cullMode: projection === 'globe' ? 'back' : 'none',
-          depthWriteEnabled: false,
-          depthCompare: 'less-equal',
-        },
-      })
-    );
-
-    if (activeLayers.day_night) {
-      layers.push(
-        new GeoJsonLayer({
-          id: 'solar-terminator',
-          data: terminatorGeo,
-          filled: true,
-          stroked: false,
-          getFillColor: theme === 'night' ? [5, 8, 18, 92] : [28, 27, 24, 22],
-          parameters: { depthWriteEnabled: false, depthCompare: 'less-equal' },
-        })
-      );
-    }
-
-    // Crisp cased freight corridors (clickable to open shipment detail)
-    const groundRoutes = projection === 'globe' ? surfaceRoutes : visibleRoutes;
-    layers.push(
-      new PathLayer<ParsedRoute>({
-        id: 'corridor-paths-casing',
-        data: groundRoutes,
-        getPath: (d) => d.coords,
-        getColor: (d) => {
-          const base = cfg.routeCasingRgba;
-          if (hasSelection && d.shipmentId !== selectedShipmentId) {
-            return [base[0], base[1], base[2], Math.round(base[3] * 0.25)] as RgbaColor;
-          }
-          return base;
-        },
-        getWidth: (d) =>
-          (d.shipmentId === selectedShipmentId ? 4.4 : d.disrupted ? 2.8 : 2.1) +
-          (theme === 'night' ? 2.4 : 2.2),
-        widthUnits: 'pixels',
-        capRounded: true,
-        jointRounded: true,
-        pickable: false,
-        updateTriggers: {
-          getColor: [theme, selectedShipmentId],
-          getWidth: [selectedShipmentId, theme],
-        },
-      }),
-      new PathLayer<ParsedRoute>({
-        id: 'corridor-paths',
-        data: groundRoutes,
-        getPath: (d) => d.coords,
-        getColor: (d) => {
-          const base = getTrajectoryRgba(d.mode, theme, d.disrupted, 240);
-          if (hasSelection && d.shipmentId !== selectedShipmentId) {
-            return [base[0], base[1], base[2], 56] as RgbaColor;
-          }
-          return base;
-        },
-        getWidth: (d) => (d.shipmentId === selectedShipmentId ? 4.0 : d.disrupted ? 2.6 : 1.95),
-        widthUnits: 'pixels',
-        capRounded: true,
-        jointRounded: true,
-        pickable: true,
-        updateTriggers: {
-          getColor: [theme, selectedShipmentId],
-          getWidth: [selectedShipmentId],
-        },
-      })
-    );
-
-    if (projection === 'globe' && airArcs.length > 0) {
-      layers.push(
-        new PathLayer<ParsedRoute>({
-          id: 'air-ground-tracks',
-          data: airRoutes,
-          getPath: (d) => d.coords,
-          getColor: (d) => {
-            const base = getTrajectoryRgba('AIR', theme, d.disrupted, theme === 'night' ? 54 : 40);
-            if (hasSelection && d.shipmentId !== selectedShipmentId) {
-              return [base[0], base[1], base[2], 14] as RgbaColor;
-            }
-            return base;
-          },
-          getWidth: 1.0,
-          widthUnits: 'pixels',
-          pickable: false,
-          updateTriggers: { getColor: [theme, selectedShipmentId] },
-        }),
-        new ArcLayer<AirArcDatum>({
-          id: 'air-arcs',
-          data: airArcs,
-          greatCircle: true,
-          numSegments: 48,
-          getSourcePosition: (d) => d.sourcePosition,
-          getTargetPosition: (d) => d.targetPosition,
-          getHeight: (d) => d.height,
-          getTilt: (d) => d.tilt,
-          getSourceColor: (d) => {
-            const base = getTrajectoryRgba('AIR', theme, d.disrupted, 245);
-            if (hasSelection && d.shipmentId !== selectedShipmentId) {
-              return [base[0], base[1], base[2], 52] as RgbaColor;
-            }
-            return !d.disrupted && theme === 'night' ? ([122, 246, 250, 245] as RgbaColor) : base;
-          },
-          getTargetColor: (d) => {
-            const base = getTrajectoryRgba('AIR', theme, d.disrupted, 240);
-            if (hasSelection && d.shipmentId !== selectedShipmentId) {
-              return [base[0], base[1], base[2], 52] as RgbaColor;
-            }
-            return base;
-          },
-          getWidth: (d) => (d.shipmentId === selectedShipmentId ? 3.8 : d.disrupted ? 2.6 : 2.0),
-          widthUnits: 'pixels',
-          pickable: true,
-          updateTriggers: {
-            getSourceColor: [theme, selectedShipmentId],
-            getTargetColor: [theme, selectedShipmentId],
-            getWidth: [selectedShipmentId],
-          },
-        })
-      );
-    }
-
-    if (activeLayers.ports) {
-      layers.push(
-        new ScatterplotLayer<PortDatum>({
-          id: 'port-nodes',
-          data: portData,
-          getPosition: (d) => [d.lng, d.lat],
-          getRadius: (d) => (d.isActive ? 4.2 : 2.8),
-          radiusUnits: 'pixels',
-          filled: true,
-          stroked: true,
-          getFillColor: (d) =>
-            d.kind === 'warehouse'
-              ? hexToRgba(theme === 'night' ? '#8B7FD4' : '#5F509D', 225)
-              : getPortColorRgba(d.congestion, theme),
-          getLineColor: theme === 'night' ? [12, 16, 33, 235] : [255, 255, 255, 245],
-          getLineWidth: 1.25,
-          lineWidthUnits: 'pixels',
-          pickable: true,
-        })
-      );
-    }
-
-    if (activeLayers.disruptions && disruptionNodes.length > 0) {
-      const disCol = getTrajectoryRgba('SEA', theme, true, 225);
-      layers.push(
-        new ScatterplotLayer<DisruptionNode>({
-          id: 'disruption-rings',
-          data: disruptionNodes,
-          getPosition: (d) => [d.lng, d.lat],
-          getRadius: 7.5,
-          radiusUnits: 'pixels',
-          filled: true,
-          stroked: true,
-          getFillColor: [disCol[0], disCol[1], disCol[2], 32],
-          getLineColor: disCol,
-          getLineWidth: 1.5,
-          lineWidthUnits: 'pixels',
-          pickable: true,
-        })
-      );
-    }
-
-    // Crisp selection halo ONLY for the actively selected shipment (no overlapping red target rings!)
-    const ringAssets = selectedShipmentId
-      ? liveAssets.filter((a) => a.shipmentId === selectedShipmentId)
-      : [];
-    if (ringAssets.length > 0) {
-      layers.push(
-        new ScatterplotLayer<LiveAssetDatum>({
-          id: 'live-assets-rings',
-          data: ringAssets,
-          getPosition: (d) => [d.lng, d.lat],
-          getRadius: 18,
-          radiusUnits: 'pixels',
-          filled: true,
-          stroked: true,
-          getFillColor: (d) => getTrajectoryRgba(d.mode, theme, d.disrupted, 54),
-          getLineColor: (d) => getTrajectoryRgba(d.mode, theme, d.disrupted, 230),
-          getLineWidth: 2,
-          lineWidthUnits: 'pixels',
-          pickable: false,
-          updateTriggers: {
-            getFillColor: [theme, selectedShipmentId],
-            getLineColor: [theme, selectedShipmentId],
-          },
-        })
-      );
-    }
-
-    // Crisp pure-WebGL vector vehicle silhouettes (clickable, directional, zoom-scaled)
-    layers.push(
-      new PolygonLayer<LiveAssetDatum>({
-        id: 'live-assets-vectors',
-        data: liveAssets,
-        getPolygon: (d) =>
-          buildVehiclePolygon(
-            d.lng,
-            d.lat,
-            d.heading,
-            d.mode,
-            d.shipmentId === selectedShipmentId ? iconScaleDeg * 1.35 : iconScaleDeg
-          ),
-        filled: true,
-        stroked: true,
-        getFillColor: (d) => {
-          const c = getTrajectoryRgba(d.mode, theme, d.disrupted, 250);
-          if (hasSelection && d.shipmentId !== selectedShipmentId) {
-            return [c[0], c[1], c[2], 105] as RgbaColor;
-          }
-          return c;
-        },
-        getLineColor: theme === 'night' ? [255, 255, 255, 240] : [255, 255, 255, 250],
-        getLineWidth: 1.4,
-        lineWidthUnits: 'pixels',
-        pickable: true,
-        updateTriggers: {
-          getFillColor: [theme, selectedShipmentId],
-          getPolygon: [selectedShipmentId, iconScaleDeg],
-        },
-      })
-    );
-
-    return layers;
-  }, [
-    theme,
-    cfg,
-    projection,
-    normalizedLandFill,
-    coastlineSegments,
-    graticuleGeo,
-    terminatorGeo,
-    activeLayers,
-    visibleRoutes,
-    surfaceRoutes,
-    airRoutes,
-    airArcs,
-    portData,
-    disruptionNodes,
-    liveAssets,
-    selectedShipmentId,
-    iconScaleDeg,
-  ]);
-
-  const handlePickingHover = useCallback(
-    (info: PickingInfo) => {
-      if (info.coordinate && onMouseCoords && !hoverCoordTimerRef.current) {
-        const [lng, lat] = info.coordinate;
-        hoverCoordTimerRef.current = setTimeout(() => {
-          hoverCoordTimerRef.current = null;
-          onMouseCoords({ lng, lat });
-        }, 100);
+    map.on('error', (evt) => {
+      const msg = String(evt?.error?.message ?? '');
+      if (
+        !fallbackUsedRef.current &&
+        (msg.toLowerCase().includes('fetch') || msg.toLowerCase().includes('style')) &&
+        !styleReadyRef.current
+      ) {
+        fallbackUsedRef.current = true;
+        styleReadyRef.current = false;
+        map.setStyle(buildOfflineFallbackStyle(themeRef.current));
       }
-      if (!info.object) {
+    });
+
+    map.on('mousemove', (e) => {
+      if (hoverCoordTimerRef.current) return;
+      hoverCoordTimerRef.current = setTimeout(() => {
+        hoverCoordTimerRef.current = null;
+        onMouseCoordsRef.current?.({ lat: e.lngLat.lat, lng: e.lngLat.lng });
+      }, 60);
+    });
+
+    map.on('moveend', () => {
+      const c = map.getCenter();
+      onViewStateChangeRef.current?.({
+        zoom: map.getZoom(),
+        latitude: c.lat,
+      });
+      onMouseCoordsRef.current?.({ lat: c.lat, lng: c.lng });
+    });
+
+    const handleLayerMove = (e: MapLayerMouseEvent) => {
+      const feat = e.features?.[0];
+      if (!feat) {
         setHoverTip(null);
+        map.getCanvas().style.cursor = '';
         return;
       }
-      const obj = info.object as Record<string, unknown>;
-      const layerId = String(info.layer?.id ?? '');
-      let title = String(obj.label ?? obj.name ?? obj.locode ?? 'Asset');
-      let lane: string | undefined;
-      let meta: string | undefined;
-      let accent: string | undefined;
+      const p = (feat.properties ?? {}) as Record<string, unknown>;
+      const layerId = feat.layer.id;
+      map.getCanvas().style.cursor = 'pointer';
 
-      if (layerId === 'live-assets-vectors') {
-        const mode = String(obj.mode ?? 'SEA');
-        const speed = obj.speedKnots != null ? ` · ${Number(obj.speedKnots).toFixed(1)} kts` : '';
-        const dis = obj.disrupted ? ' · Alert' : '';
-        title = String(obj.label ?? 'Shipment');
-        lane = obj.lane ? String(obj.lane) : undefined;
-        meta = `${mode}${speed}${dis}${obj.linked ? ' · Click for details' : ''}`;
-        accent = getTrajectoryHex(mode, theme, Boolean(obj.disrupted));
-      } else if (layerId === 'corridor-paths' || layerId === 'air-arcs') {
-        const mode = String(obj.mode ?? 'SEA');
-        title = obj.shipmentId ? shortRef(String(obj.shipmentId)) : 'Corridor';
-        lane = String(obj.label ?? '');
-        meta = `${mode}${obj.disrupted ? ' · Disrupted' : ''} · Click for details`;
-        accent = getTrajectoryHex(mode, theme, Boolean(obj.disrupted));
-      } else if (layerId === 'port-nodes') {
-        title = String(obj.name ?? obj.locode ?? 'Port');
-        lane = obj.locode ? String(obj.locode) : undefined;
-        meta =
-          obj.kind === 'warehouse'
-            ? 'Warehouse hub'
-            : `Congestion ${Number(obj.congestion ?? 1).toFixed(2)}×`;
-      } else if (layerId === 'disruption-rings') {
-        title = String(obj.label ?? 'Disruption');
-        meta = `${String(obj.severity ?? 'HIGH')} · Click to inspect`;
-        accent = theme === 'night' ? '#E54D62' : '#B63245';
-      }
-
-      const maxLeft = Math.max(8, (containerRef.current?.clientWidth ?? 420) - 210);
-      setHoverTip({
-        x: Math.min(Math.max(8, info.x + 14), maxLeft),
-        y: Math.max(8, info.y - 46),
-        title,
-        lane,
-        meta,
-        accent,
-      });
-    },
-    [onMouseCoords, theme]
-  );
-
-  const handlePickingClick = useCallback(
-    (info: PickingInfo) => {
-      if (!info.object) {
-        setSelectedFeature(null);
-        return;
-      }
-      const obj = info.object as Record<string, unknown>;
-      const layerId = String(info.layer?.id ?? '');
-      const sid = obj.shipmentId ? String(obj.shipmentId) : undefined;
-
-      if (sid) {
-        setSelectedFeature(null);
-        onEntityClick?.({
-          type: layerId,
-          id: obj.id ? String(obj.id) : undefined,
-          shipmentId: sid,
-          label: obj.label ? String(obj.label) : undefined,
-          mode: obj.mode ? normalizeMode(String(obj.mode)) : undefined,
-          speedKnots:
-            obj.speedKnots != null && Number.isFinite(Number(obj.speedKnots))
-              ? Number(obj.speedKnots)
-              : null,
-          headingDeg:
-            obj.heading != null && Number.isFinite(Number(obj.heading))
-              ? Number(obj.heading)
-              : null,
+      if (layerId === LYR.clustersCircle) {
+        const count = Number(p.point_count ?? 0);
+        const alertCount = Number(p.alertCount ?? 0);
+        setHoverTip({
+          x: e.point.x,
+          y: e.point.y,
+          title: `${count} freight assets`,
+          lane: 'Click to zoom in & expand',
+          meta: alertCount > 0 ? `${alertCount} with active alerts` : 'All nominal',
+          accent: alertCount > 0 ? (themeRef.current === 'night' ? '#E54D62' : '#B63245') : undefined,
         });
-        return;
-      }
-
-      if (layerId === 'port-nodes') {
-        const isWarehouse = obj.kind === 'warehouse';
-        const locode = obj.locode ? String(obj.locode) : '—';
-        const congestion = Number(obj.congestion ?? 1);
-        const lng = Number(obj.lng);
-        const lat = Number(obj.lat);
-        setSelectedFeature({
-          kind: isWarehouse ? 'Warehouse' : 'Port',
-          title: String(obj.name ?? locode),
-          subtitle: locode,
-          accent: isWarehouse
-            ? theme === 'night'
-              ? '#8B7FD4'
-              : '#5F509D'
-            : theme === 'night'
-              ? '#4EA8A0'
-              : '#254685',
-          details: isWarehouse
-            ? [
-                { label: 'Code', value: locode },
-                { label: 'Type', value: 'Distribution hub' },
-                {
-                  label: 'Coords',
-                  value:
-                    Number.isFinite(lat) && Number.isFinite(lng)
-                      ? `${lat.toFixed(2)}°, ${lng.toFixed(2)}°`
-                      : '—',
-                },
-              ]
-            : [
-                { label: 'UN/LOCODE', value: locode },
-                {
-                  label: 'Congestion',
-                  value: `${congestion.toFixed(2)}×${congestion >= 1.35 ? ' · Elevated' : ''}`,
-                },
-                { label: 'Status', value: obj.isActive ? 'Active corridor' : 'Monitored' },
-              ],
+      } else if (layerId === LYR.assetsIcon) {
+        const mode = normalizeMode(String(p.mode ?? 'SEA'));
+        const disrupted = Boolean(p.disrupted);
+        const speed = p.speedKnots != null && p.speedKnots !== '' ? `${Number(p.speedKnots).toFixed(1)} kn` : undefined;
+        setHoverTip({
+          x: e.point.x,
+          y: e.point.y,
+          title: String(p.label ?? 'Freight asset'),
+          lane: String(p.lane ?? ''),
+          badge: String(p.provenance ?? 'REAL'),
+          meta: [MODE_DISPLAY_META[mode].label, disrupted ? 'Alerted' : 'On-time', speed]
+            .filter(Boolean)
+            .join(' · '),
+          accent: getTrajectoryHex(mode, themeRef.current, disrupted),
         });
-        return;
-      }
-
-      if (layerId === 'live-assets-vectors') {
-        const mode = String(obj.mode ?? 'SEA');
-        const speed =
-          obj.speedKnots != null && Number.isFinite(Number(obj.speedKnots))
-            ? `${Number(obj.speedKnots).toFixed(1)} kts`
-            : '—';
-        setSelectedFeature({
-          kind: 'Unlinked asset',
-          title: String(obj.label ?? obj.id ?? 'Live asset'),
-          subtitle: obj.lane ? String(obj.lane) : `${mode} position feed`,
-          accent: getTrajectoryHex(mode, theme, Boolean(obj.disrupted)),
-          details: [
-            { label: 'Mode', value: mode },
-            { label: 'Speed', value: speed },
-            { label: 'Link', value: 'No waybill matched' },
-          ],
+      } else if (layerId === LYR.disruptionsCore || layerId === LYR.disruptionsOuter) {
+        setHoverTip({
+          x: e.point.x,
+          y: e.point.y,
+          title: String(p.label ?? 'Active alert'),
+          lane: `Shipment ${shortRef(String(p.shipmentId ?? ''))}`,
+          meta: `${String(p.severity ?? 'HIGH')} · Click to inspect`,
+          accent: themeRef.current === 'night' ? '#E54D62' : '#B63245',
         });
-        return;
-      }
-
-      if (layerId === 'disruption-rings') {
-        setSelectedFeature({
-          kind: 'Disruption',
-          title: String(obj.label ?? 'Active disruption'),
-          subtitle: String(obj.severity ?? 'HIGH'),
-          accent: theme === 'night' ? '#E54D62' : '#B63245',
-          details: [
-            { label: 'Severity', value: String(obj.severity ?? 'HIGH') },
-            { label: 'Waybill', value: 'Unlinked event' },
-          ],
+      } else if (layerId === LYR.portsDot) {
+        const cong = Number(p.congestion ?? 0);
+        setHoverTip({
+          x: e.point.x,
+          y: e.point.y,
+          title: String(p.name ?? p.locode ?? 'Port'),
+          lane: p.kind === 'warehouse' ? 'Inland warehouse / depot' : String(p.locode ?? ''),
+          meta: cong > 0 ? `Congestion index ${cong.toFixed(2)}` : undefined,
+        });
+      } else if (layerId === LYR.chokepointsDot) {
+        setHoverTip({
+          x: e.point.x,
+          y: e.point.y,
+          title: String(p.name ?? 'Chokepoint'),
+          lane: String(p.region ?? 'Maritime chokepoint'),
+        });
+      } else if (layerId === LYR.routesHit) {
+        const mode = normalizeMode(String(p.mode ?? 'SEA'));
+        const disrupted = Boolean(p.disrupted);
+        setHoverTip({
+          x: e.point.x,
+          y: e.point.y,
+          title: String(p.label ?? 'Corridor'),
+          badge: String(p.provenance ?? 'DERIVED'),
+          meta: `${MODE_DISPLAY_META[mode].label} corridor · ${disrupted ? 'Delayed / Alert' : 'Nominal'}`,
+          accent: getTrajectoryHex(mode, themeRef.current, disrupted),
         });
       }
-    },
-    [onEntityClick, theme]
-  );
+    };
 
-  const maxZoomCap = projection === 'globe' ? 5.0 : 6.0;
+    const handleLayerLeave = () => {
+      setHoverTip(null);
+      map.getCanvas().style.cursor = '';
+    };
 
-  const applyZoomDelta = useCallback(
-    (delta: number) => {
-      const nextZoom = Math.min(maxZoomCap, Math.max(1.0, viewStateRef.current.zoom + delta));
-      viewStateRef.current = { ...viewStateRef.current, zoom: nextZoom };
-      setZoomBucket(Math.round(nextZoom * 2) / 2);
-      onViewStateChange?.({ zoom: nextZoom, latitude: viewStateRef.current.latitude });
-      deckRef.current?.setProps({
-        initialViewState: {
-          longitude: viewStateRef.current.longitude,
-          latitude: viewStateRef.current.latitude,
-          zoom: nextZoom,
-          transitionDuration: reducedMotion ? 0 : 220,
-        },
-      });
-    },
-    [maxZoomCap, onViewStateChange, reducedMotion]
-  );
+    const handleLayerClick = (e: MapLayerMouseEvent) => {
+      const feat = e.features?.[0];
+      if (!feat) return;
+      const p = (feat.properties ?? {}) as Record<string, unknown>;
+      const layerId = feat.layer.id;
 
-  // Single unified Deck.gl WebGL2 engine switching cleanly between 3D GlobeView and 2D MapView
-  useEffect(() => {
-    if (!webglOk || !deckCanvasRef.current) return;
+      if (layerId === LYR.clustersCircle) {
+        const clusterId = Number(p.cluster_id);
+        const src = map.getSource(SRC.assets) as GeoJSONSource | undefined;
+        if (!src || !Number.isFinite(clusterId)) return;
+        const coords =
+          feat.geometry.type === 'Point' ? (feat.geometry.coordinates as [number, number]) : null;
+        void src
+          .getClusterExpansionZoom(clusterId)
+          .then((zoom) => {
+            if (coords) {
+              map.easeTo({
+                center: coords,
+                zoom: Math.min(11, zoom + 0.6),
+                duration: 500,
+              });
+            }
+          })
+          .catch(() => {});
+        return;
+      }
 
-    const view =
-      projection === 'globe'
-        ? new GlobeView({ id: 'globe', resolution: 3 })
-        : new MapView({ id: 'mercator', repeat: true });
-
-    const deck = new Deck({
-      canvas: deckCanvasRef.current,
-      deviceProps: { type: 'webgl' },
-      views: view,
-      pickingRadius: 6,
-      initialViewState: {
-        longitude: viewStateRef.current.longitude,
-        latitude: viewStateRef.current.latitude,
-        zoom:
-          projection === 'globe'
-            ? Math.min(maxZoomCap, viewStateRef.current.zoom)
-            : Math.min(maxZoomCap, Math.max(1.2, viewStateRef.current.zoom)),
-        minZoom: 1.0,
-        maxZoom: maxZoomCap,
-      },
-      controller: {
-        scrollZoom: { speed: 0.0045, smooth: true },
-        dragPan: true,
-        dragRotate: projection === 'globe',
-        doubleClickZoom: true,
-        touchZoom: true,
-        touchRotate: projection === 'globe',
-        inertia: true,
-      },
-      effects: projection === 'globe' ? [cfg.lightingEffect] : [],
-      layers: deckLayers,
-      onViewStateChange: ({ viewState }) => {
-        const vs = viewState as { longitude: number; latitude: number; zoom: number };
-        viewStateRef.current = { longitude: vs.longitude, latitude: vs.latitude, zoom: vs.zoom };
-        const bucket = Math.round(vs.zoom * 2) / 2;
-        setZoomBucket((prev) => (prev === bucket ? prev : bucket));
-        if (!viewEmitTimerRef.current && onViewStateChange) {
-          viewEmitTimerRef.current = setTimeout(() => {
-            viewEmitTimerRef.current = null;
-            onViewStateChange({
-              zoom: viewStateRef.current.zoom,
-              latitude: viewStateRef.current.latitude,
-            });
-          }, 120);
+      if (layerId === LYR.assetsIcon || layerId === LYR.disruptionsCore || layerId === LYR.disruptionsOuter || layerId === LYR.routesHit) {
+        const shipmentId = String(p.shipmentId ?? '');
+        if (shipmentId) {
+          setSelectedInfo(null);
+          onEntityClickRef.current?.({
+            type: layerId === LYR.assetsIcon ? 'asset' : layerId === LYR.routesHit ? 'route' : 'disruption',
+            id: String(p.id ?? shipmentId),
+            shipmentId,
+            label: String(p.label ?? ''),
+            mode: p.mode ? normalizeMode(String(p.mode)) : undefined,
+          });
         }
-      },
-      onHover: handlePickingHover,
-      onClick: handlePickingClick,
-      getCursor: ({ isHovering }) => (isHovering ? 'pointer' : 'grab'),
-    });
-    deckRef.current = deck;
+        return;
+      }
+
+      if (layerId === LYR.portsDot) {
+        const cong = Number(p.congestion ?? 0);
+        setSelectedInfo({
+          kind: p.kind === 'warehouse' ? 'Warehouse' : 'Port Hub',
+          title: String(p.name ?? p.locode ?? 'Port'),
+          subtitle: String(p.locode ?? ''),
+          accent: themeRef.current === 'night' ? '#509CFF' : '#2E6B9E',
+          details: [
+            ...(cong > 0 ? [{ label: 'Congestion', value: `${cong.toFixed(2)}× baseline` }] : []),
+            { label: 'Status', value: p.isActive ? 'Active corridor hub' : 'Monitored' },
+          ],
+        });
+        return;
+      }
+
+      if (layerId === LYR.chokepointsDot) {
+        setSelectedInfo({
+          kind: 'Maritime Chokepoint',
+          title: String(p.name ?? 'Chokepoint'),
+          subtitle: String(p.region ?? ''),
+          accent: themeRef.current === 'night' ? '#D4A032' : '#A7531B',
+          details: [{ label: 'Watchlist', value: 'Strategic trade bottleneck' }],
+        });
+      }
+    };
+
+    for (const lid of INTERACTIVE_LAYERS) {
+      map.on('mousemove', lid, handleLayerMove);
+      map.on('mouseleave', lid, handleLayerLeave);
+      map.on('click', lid, handleLayerClick);
+    }
 
     return () => {
-      deck.finalize();
-      deckRef.current = null;
+      map.remove();
+      mapRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projection, webglOk]);
+  }, []);
 
+  // Swap basemap style cleanly on Light ↔ Night toggle
   useEffect(() => {
-    if (!deckRef.current) return;
-    deckRef.current.setProps({
-      effects: projection === 'globe' ? [cfg.lightingEffect] : [],
-      layers: deckLayers,
-      onHover: handlePickingHover,
-      onClick: handlePickingClick,
-    });
-  }, [projection, cfg, deckLayers, handlePickingHover, handlePickingClick]);
+    const map = mapRef.current;
+    if (!map || currentStyleThemeRef.current === theme) return;
+    currentStyleThemeRef.current = theme;
+    fallbackUsedRef.current = false;
+    styleReadyRef.current = false;
+    map.setStyle(MAP_STYLE_URLS[theme]);
+  }, [theme]);
 
+  // Instant, zero-flicker 3D Globe ↔ 2D Flat Mercator toggle
   useEffect(() => {
-    if (!flyToLocation || !deckRef.current) return;
-    const duration = reducedMotion ? 0 : 650;
-    const targetZoom = flyToLocation.zoom ?? (projection === 'globe' ? 3.0 : 3.8);
-    const clampedZoom = Math.min(maxZoomCap, Math.max(1.0, targetZoom));
-    deckRef.current.setProps({
-      initialViewState: {
-        longitude: flyToLocation.lng,
-        latitude: flyToLocation.lat,
-        zoom: clampedZoom,
-        transitionDuration: duration,
-      },
-    });
-    viewStateRef.current = {
-      longitude: flyToLocation.lng,
-      latitude: flyToLocation.lat,
-      zoom: clampedZoom,
-    };
-    setZoomBucket(Math.round(clampedZoom * 2) / 2);
-  }, [flyToLocation, projection, reducedMotion]);
-
-  // 2D Canvas Orthographic Fallback when WebGL2 is unavailable
-  useEffect(() => {
-    if (webglOk || projection !== 'globe' || !fallbackCanvasRef.current) return;
-    const canvas = fallbackCanvasRef.current;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = canvas.clientWidth || 640;
-    const h = canvas.clientHeight || 520;
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    const cx = w / 2;
-    const cy = h / 2;
-    const R = Math.min(w, h) * 0.42;
-
-    ctx.fillStyle = cfg.spaceBackground;
-    ctx.fillRect(0, 0, w, h);
-
-    if (theme === 'night') {
-      const glow = ctx.createRadialGradient(cx, cy, R * 0.92, cx, cy, R * 1.18);
-      glow.addColorStop(0, 'rgba(80, 156, 255, 0.28)');
-      glow.addColorStop(1, 'rgba(12, 16, 33, 0)');
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(cx, cy, R * 1.18, 0, Math.PI * 2);
-      ctx.fill();
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+    try {
+      map.setProjection({ type: projection === 'globe' ? 'globe' : 'mercator' });
+      map.setSky(buildSkyConfig(theme, projection));
+      map.easeTo({
+        pitch: projection === 'globe' ? GLOBAL_CAMERA.globePitch : GLOBAL_CAMERA.flatPitch,
+        duration: reducedMotion ? 0 : 420,
+      });
+    } catch {
+      // Defensive guard if style isn't ready
     }
+  }, [projection, theme, styleVersion, reducedMotion]);
 
-    const oceanGrad = ctx.createRadialGradient(cx - R * 0.3, cy - R * 0.3, R * 0.08, cx, cy, R);
-    if (theme === 'night') {
-      oceanGrad.addColorStop(0, '#264694');
-      oceanGrad.addColorStop(0.6, cfg.oceanHex);
-      oceanGrad.addColorStop(1, '#0C1634');
+  // Push live GeoJSON data into MapLibre sources whenever state or style updates
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+    ensureOperationalLayers(map, theme);
+    setSourceData(map, SRC.terminator, terminatorGeoJson);
+    setSourceData(map, SRC.routesCompleted, routeCollections.completed);
+    setSourceData(map, SRC.routesRemaining, routeCollections.remaining);
+    setSourceData(map, SRC.chokepoints, chokepointsGeoJson);
+    setSourceData(map, SRC.ports, portsGeoJson);
+    setSourceData(map, SRC.disruptions, disruptionsGeoJson);
+    setSourceData(map, SRC.assets, assetsGeoJson);
+    syncBasemapSymbolVisibility(map, activeLayers.labels !== false);
+
+    // Toggle custom label layers too
+    const labelVis = activeLayers.labels !== false ? 'visible' : 'none';
+    for (const lid of [LYR.portsLabel, LYR.chokepointsSymbol]) {
+      if (map.getLayer(lid)) {
+        map.setLayoutProperty(lid, 'visibility', labelVis);
+      }
+    }
+  }, [
+    styleVersion,
+    theme,
+    terminatorGeoJson,
+    routeCollections,
+    chokepointsGeoJson,
+    portsGeoJson,
+    disruptionsGeoJson,
+    assetsGeoJson,
+    activeLayers.labels,
+  ]);
+
+  // Smart auto-fit camera when user selects a mode filter (e.g. Road / Rail / Air / Sea)
+  useEffect(() => {
+    if (prevModeFilterRef.current === modeFilter) return;
+    prevModeFilterRef.current = modeFilter;
+    if (modeFilter === 'ALL') {
+      mapRef.current?.flyTo({
+        center: GLOBAL_CAMERA.center,
+        zoom: GLOBAL_CAMERA.zoom,
+        pitch: projectionRef.current === 'globe' ? GLOBAL_CAMERA.globePitch : GLOBAL_CAMERA.flatPitch,
+        duration: reducedMotion ? 0 : 750,
+      });
     } else {
-      oceanGrad.addColorStop(0, '#EDF4FA');
-      oceanGrad.addColorStop(0.6, cfg.oceanHex);
-      oceanGrad.addColorStop(1, '#A9C4DC');
+      fitVisibleBounds(visibleRoutes, visibleAssets, modeFilter);
     }
-    ctx.fillStyle = oceanGrad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, R, 0, Math.PI * 2);
-    ctx.fill();
+  }, [modeFilter, visibleRoutes, visibleAssets, fitVisibleBounds, reducedMotion]);
 
-    const rotLon = (viewStateRef.current.longitude * Math.PI) / 180;
-    const rotLat = (viewStateRef.current.latitude * Math.PI) / 180;
-    const proj = (lng: number, lat: number) => {
-      const lam = (lng * Math.PI) / 180 - rotLon;
-      const phi = (lat * Math.PI) / 180;
-      const cosc =
-        Math.sin(rotLat) * Math.sin(phi) + Math.cos(rotLat) * Math.cos(phi) * Math.cos(lam);
-      return {
-        x: cx + R * Math.cos(phi) * Math.sin(lam),
-        y:
-          cy -
-          R *
-            (Math.cos(rotLat) * Math.sin(phi) -
-              Math.sin(rotLat) * Math.cos(phi) * Math.cos(lam)),
-        vis: cosc >= 0,
-      };
-    };
+  // External flyToLocation (Reset, SearchBar, keyboard R)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !flyToLocation) return;
+    map.flyTo({
+      center: [flyToLocation.lng, flyToLocation.lat],
+      zoom: flyToLocation.zoom ?? 4.5,
+      pitch: projectionRef.current === 'globe' ? GLOBAL_CAMERA.globePitch : GLOBAL_CAMERA.flatPitch,
+      duration: reducedMotion ? 0 : 850,
+    });
+  }, [flyToLocation, reducedMotion]);
 
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, R, 0, Math.PI * 2);
-    ctx.clip();
-
-    if (landGeo?.features) {
-      ctx.fillStyle = cfg.landHex;
-      ctx.strokeStyle = cfg.coastlineHex;
-      ctx.lineWidth = 0.75;
-      for (const f of landGeo.features) {
-        const g = f.geometry;
-        if (!g) continue;
-        const polys =
-          g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
-        for (const poly of polys) {
-          const ring = poly[0] as [number, number][] | undefined;
-          if (!ring) continue;
-          ctx.beginPath();
-          let started = false;
-          for (const [lng, lat] of ring) {
-            const pt = proj(lng, lat);
-            if (pt.vis) {
-              if (!started) {
-                ctx.moveTo(pt.x, pt.y);
-                started = true;
-              } else {
-                ctx.lineTo(pt.x, pt.y);
-              }
-            }
-          }
-          if (started) {
-            ctx.closePath();
-            ctx.fill();
-            ctx.stroke();
-          }
-        }
-      }
+  // Fly directly to an alert/shipment when requested by AlertCenter or Pending Decision
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusTarget?.shipmentId) return;
+    const asset = allAssets.find((a) => a.shipmentId === focusTarget.shipmentId);
+    const rt = routeLookup.byShipment.get(focusTarget.shipmentId);
+    const target: [number, number] | null = asset
+      ? [asset.lng, asset.lat]
+      : rt
+        ? routeMidpoint(rt.segments)
+        : null;
+    if (target) {
+      map.flyTo({
+        center: target,
+        zoom: Math.max(map.getZoom(), 5.0),
+        duration: reducedMotion ? 0 : 850,
+      });
     }
+  }, [focusTarget, allAssets, routeLookup, reducedMotion]);
 
-    for (const r of surfaceRoutes) {
-      const c = getTrajectoryRgba(r.mode, theme, r.disrupted, 235);
-      ctx.beginPath();
-      let started = false;
-      for (const [lng, lat] of r.coords) {
-        const pt = proj(lng, lat);
-        if (pt.vis) {
-          if (!started) {
-            ctx.moveTo(pt.x, pt.y);
-            started = true;
-          } else {
-            ctx.lineTo(pt.x, pt.y);
-          }
-        } else {
-          started = false;
-        }
-      }
-      ctx.strokeStyle = `rgba(${c[0]},${c[1]},${c[2]},${c[3] / 255})`;
-      ctx.lineWidth = r.shipmentId === selectedShipmentId ? 3.2 : 1.9;
-      ctx.stroke();
-    }
+  const applyZoom = (delta: number) => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.easeTo({
+      zoom: Math.max(1.0, Math.min(16, map.getZoom() + delta)),
+      duration: reducedMotion ? 0 : 220,
+    });
+  };
 
-    for (const a of liveAssets) {
-      const pt = proj(a.lng, a.lat);
-      if (!pt.vis) continue;
-      drawFreightIconOnCanvas(
-        ctx,
-        a.mode,
-        pt.x,
-        pt.y,
-        a.shipmentId === selectedShipmentId ? 26 : 20,
-        a.heading,
-        theme,
-        a.disrupted
-      );
-    }
+  const night = theme === 'night';
+  const crimsonHex = night ? '#E54D62' : '#B63245';
 
-    ctx.restore();
-    ctx.beginPath();
-    ctx.arc(cx, cy, R, 0, Math.PI * 2);
-    ctx.strokeStyle =
-      theme === 'night' ? 'rgba(80, 156, 255, 0.52)' : 'rgba(37, 70, 133, 0.28)';
-    ctx.lineWidth = 1.1;
-    ctx.stroke();
-  }, [webglOk, projection, theme, cfg, landGeo, surfaceRoutes, liveAssets, selectedShipmentId]);
+  if (webglError) {
+    return (
+      <div
+        className="w-full h-full rounded-[10px] border flex flex-col items-center justify-center gap-2 p-6 text-center"
+        style={{
+          backgroundColor: 'var(--surface-solid)',
+          borderColor: 'var(--border)',
+          color: 'var(--ink-loud)',
+        }}
+      >
+        <Compass className="w-6 h-6" style={{ color: 'var(--ink-muted)' }} />
+        <p className="font-display text-[14px] font-semibold m-0">Interactive map unavailable</p>
+        <p className="font-ui text-[12px] m-0 max-w-sm" style={{ color: 'var(--ink-muted)' }}>
+          {webglError}
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div
-      ref={containerRef}
-      className="relative w-full h-full overflow-hidden rounded-[8px] border overscroll-contain touch-none select-none"
+      className="relative w-full h-full rounded-[10px] border overflow-hidden select-none"
       style={{
-        backgroundColor: cfg.spaceBackground,
         borderColor: 'var(--border)',
+        backgroundColor: night ? '#090F22' : '#DDE7F1',
+        boxShadow: 'var(--shadow-editorial)',
       }}
     >
-      {/* Subtle deep-space bloom ONLY in Night mode (zero muddy light-mode washout!) */}
-      {projection === 'globe' && theme === 'night' && (
-        <div
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background:
-              'radial-gradient(circle at 50% 50%, rgba(40,86,188,0.22) 0%, rgba(16,28,64,0.14) 48%, rgba(12,16,33,0) 70%)',
-          }}
-          aria-hidden="true"
-        />
-      )}
+      <div ref={containerRef} className="w-full h-full" aria-label="Control Tower Freight Map" />
 
-      {webglOk && (
-        <canvas
-          key={`deck-${projection}`}
-          ref={deckCanvasRef}
-          className="w-full h-full block"
-        />
-      )}
-      {!webglOk && (
-        <canvas
-          key="fallback-globe-canvas"
-          ref={fallbackCanvasRef}
-          className="w-full h-full block"
-        />
-      )}
-
-      {/* Zoom Controls (crisp laptop trackpad & mouse aid) */}
-      <div
-        className="absolute right-3 bottom-12 z-20 flex flex-col rounded-[6px] border overflow-hidden"
+      {/* Top-Right Operational Legend (Clickable Modes + Live Counts + Status Key) */}
+      <aside
+        aria-label="Map legend"
+        className="absolute top-3 right-3 z-20 rounded-[8px] border backdrop-blur-md transition-all w-[166px]"
         style={{
           backgroundColor: 'var(--surface-glass)',
           borderColor: 'var(--border)',
-          backdropFilter: 'blur(8px)',
+          boxShadow: 'var(--shadow-editorial)',
         }}
       >
         <button
           type="button"
-          onClick={() => applyZoomDelta(0.45)}
+          onClick={() => setLegendExpanded((v) => !v)}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 font-ui text-[11px] font-semibold cursor-pointer"
+          style={{ color: 'var(--ink-loud)' }}
+        >
+          <span>Legend</span>
+          {legendExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+        </button>
+
+        {legendExpanded && (
+          <div
+            className="px-2 pb-2 pt-1 border-t flex flex-col gap-1"
+            style={{ borderColor: 'var(--border)' }}
+          >
+            {ALL_MODES.map((m) => {
+              const color = getTrajectoryHex(m, theme, false);
+              const spec = FREIGHT_ICON_GEOMETRY[m];
+              const isSelected = modeFilter === m;
+              const isLayerHidden = m === 'AIR' && !activeLayers.flights && modeFilter === 'ALL';
+              const info = modeCounts[m];
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => onModeFilterChange?.(isSelected ? 'ALL' : m)}
+                  aria-pressed={isSelected}
+                  title={isLayerHidden ? 'Air layer hidden in All view — click to focus Air routes' : `Filter ${MODE_DISPLAY_META[m].label} freight`}
+                  className={`w-full flex items-center justify-between gap-1.5 px-1.5 py-1 rounded-[5px] text-left transition-colors cursor-pointer hover:bg-[var(--bg-subtle)] ${isLayerHidden ? 'opacity-55' : ''}`}
+                  style={{
+                    backgroundColor: isSelected
+                      ? `color-mix(in srgb, ${color} 14%, transparent)`
+                      : 'transparent',
+                  }}
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="w-4 h-4 rounded-full flex items-center justify-center shrink-0"
+                      style={{
+                        backgroundColor: night ? '#0F1830' : color,
+                        border: `1.5px solid ${night ? color : '#FFFFFF'}`,
+                      }}
+                    >
+                      <svg viewBox="0 0 64 64" className="w-2.5 h-2.5" aria-hidden="true">
+                        {spec.fills.map((d, i) => (
+                          <path key={i} d={d} fill="#FFFFFF" />
+                        ))}
+                      </svg>
+                    </span>
+                    <span
+                      className="font-ui text-[11px] font-medium truncate"
+                      style={{ color: isSelected ? 'var(--ink-loud)' : 'var(--ink-body)' }}
+                    >
+                      {MODE_DISPLAY_META[m].label}
+                      {isLayerHidden ? ' (off)' : ''}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-mono text-[10px] tabular-nums shrink-0">
+                    {info.alerts > 0 && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full"
+                        style={{ backgroundColor: crimsonHex }}
+                        title={`${info.alerts} alerted`}
+                      />
+                    )}
+                    <span style={{ color: 'var(--ink-muted)' }}>{info.total}</span>
+                  </span>
+                </button>
+              );
+            })}
+
+            <div
+              className="mt-1 pt-1.5 border-t flex flex-col gap-1 px-1.5 font-ui text-[10px]"
+              style={{ borderColor: 'var(--border)', color: 'var(--ink-muted)' }}
+            >
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: night ? '#2BA88A' : '#0F6B5B' }}
+                />
+                <span>On-time / nominal</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: crimsonHex }}
+                />
+                <span>Delayed / alert</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="inline-flex items-center w-4 shrink-0">
+                  <span
+                    className="w-2 h-[2px] opacity-40"
+                    style={{ backgroundColor: night ? '#509CFF' : '#2E6B9E' }}
+                  />
+                  <span
+                    className="w-2 h-[2px]"
+                    style={{ backgroundColor: night ? '#509CFF' : '#2E6B9E' }}
+                  />
+                </span>
+                <span>Done / remaining</span>
+              </div>
+            </div>
+
+            <div
+              className="mt-1 pt-1.5 border-t px-1 flex flex-wrap gap-1"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              {REGION_PRESETS.map((reg) => (
+                <button
+                  key={reg.id}
+                  type="button"
+                  onClick={() =>
+                    mapRef.current?.flyTo({
+                      center: reg.center,
+                      zoom: reg.zoom,
+                      pitch:
+                        projectionRef.current === 'globe'
+                          ? GLOBAL_CAMERA.globePitch
+                          : GLOBAL_CAMERA.flatPitch,
+                      duration: reducedMotion ? 0 : 750,
+                    })
+                  }
+                  className="px-1.5 py-0.5 rounded-[4px] border font-ui text-[9.5px] font-medium cursor-pointer transition-colors hover:bg-[var(--bg-subtle)]"
+                  style={{
+                    borderColor: 'var(--border)',
+                    color: 'var(--ink-body)',
+                    backgroundColor: 'var(--surface-solid)',
+                  }}
+                >
+                  {reg.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </aside>
+
+      {/* Subtle Zoom + Fit Controls (stacked neatly above bottom-right Reset button) */}
+      <div className="absolute bottom-12 right-3 z-20 flex flex-col gap-1">
+        <button
+          type="button"
+          onClick={() => applyZoom(1.0)}
           aria-label="Zoom in"
           title="Zoom in"
-          className="w-7 h-7 flex items-center justify-center border-b cursor-pointer transition-colors hover:bg-[var(--surface-solid)]"
-          style={{ borderColor: 'var(--border)', color: 'var(--ink-loud)' }}
+          className="w-7 h-7 inline-flex items-center justify-center rounded-[6px] border cursor-pointer transition-colors hover:bg-[var(--surface-solid)]"
+          style={{
+            backgroundColor: 'var(--surface-glass)',
+            borderColor: 'var(--border)',
+            color: 'var(--ink-loud)',
+            backdropFilter: 'blur(8px)',
+          }}
         >
           <Plus className="w-3.5 h-3.5" />
         </button>
         <button
           type="button"
-          onClick={() => applyZoomDelta(-0.45)}
+          onClick={() => applyZoom(-1.0)}
           aria-label="Zoom out"
           title="Zoom out"
-          className="w-7 h-7 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--surface-solid)]"
-          style={{ color: 'var(--ink-loud)' }}
-        >
-          <Minus className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
-      {allRoutes.length === 0 && (
-        <div
-          className="pointer-events-none absolute top-3 left-3 px-2.5 py-1 rounded-full border font-ui text-[11px] font-medium"
+          className="w-7 h-7 inline-flex items-center justify-center rounded-[6px] border cursor-pointer transition-colors hover:bg-[var(--surface-solid)]"
           style={{
             backgroundColor: 'var(--surface-glass)',
             borderColor: 'var(--border)',
-            color: 'var(--ink-muted)',
+            color: 'var(--ink-loud)',
             backdropFilter: 'blur(8px)',
           }}
         >
-          Connecting to live corridors…
-        </div>
-      )}
-
-      {/* Clean Mode Legend */}
-      <div
-        className="pointer-events-none absolute top-3 right-3 hidden sm:flex items-center gap-3 px-3 py-1.5 rounded-full border font-ui text-[11px] font-medium"
-        style={{
-          backgroundColor: 'var(--surface-glass)',
-          borderColor: 'var(--border)',
-          color: 'var(--ink-body)',
-          backdropFilter: 'blur(8px)',
-        }}
-      >
-        {(['SEA', 'AIR', 'ROAD', 'RAIL'] as const).map((m) => (
-          <span key={m} className="inline-flex items-center gap-1">
-            <svg width="11" height="11" viewBox="0 0 64 64" aria-hidden="true">
-              {FREIGHT_ICON_GEOMETRY[m].fills.map((d, idx) => (
-                <path key={idx} d={d} fill={cfg.trajectoriesHex[m]} />
-              ))}
-            </svg>
-            {m.charAt(0) + m.slice(1).toLowerCase()}
-          </span>
-        ))}
+          <Minus className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => fitVisibleBounds(visibleRoutes, visibleAssets, modeFilter)}
+          aria-label="Fit visible fleet"
+          title="Fit visible corridors & assets"
+          className="w-7 h-7 inline-flex items-center justify-center rounded-[6px] border cursor-pointer transition-colors hover:bg-[var(--surface-solid)]"
+          style={{
+            backgroundColor: 'var(--surface-glass)',
+            borderColor: 'var(--border)',
+            color: 'var(--ink-loud)',
+            backdropFilter: 'blur(8px)',
+          }}
+        >
+          <Maximize2 className="w-3 h-3" />
+        </button>
       </div>
 
-      {/* Selected Non-Shipment Feature Card (ports, warehouses, unlinked live assets) */}
-      {selectedFeature && (
+      {/* Unobtrusive Basemap Attribution */}
+      <div
+        className="absolute bottom-12 left-3 z-10 px-1.5 py-0.5 rounded-[4px] font-ui text-[9px] pointer-events-none hidden sm:block"
+        style={{
+          backgroundColor: night ? 'rgba(9,15,34,0.6)' : 'rgba(255,253,248,0.72)',
+          color: 'var(--ink-muted)',
+        }}
+      >
+        © OpenFreeMap · © OpenMapTiles · © OSM
+      </div>
+
+      {/* Selected Port / Chokepoint Card */}
+      {selectedInfo && (
         <div
-          role="dialog"
-          aria-label={`${selectedFeature.kind} details`}
-          className="absolute bottom-14 left-3 z-30 w-[236px] rounded-[8px] border p-3 font-ui"
+          className="absolute bottom-20 left-3 z-30 w-60 rounded-[8px] border p-3 backdrop-blur-md"
           style={{
             backgroundColor: 'var(--surface-solid)',
             borderColor: 'var(--border-strong)',
-            color: 'var(--ink-loud)',
             boxShadow: 'var(--shadow-editorial)',
           }}
         >
-          <div className="flex items-start justify-between gap-2 mb-2">
+          <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                {selectedFeature.accent && (
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: selectedFeature.accent }}
-                  />
-                )}
-                <span className="text-[10.5px] font-medium" style={{ color: 'var(--ink-muted)' }}>
-                  {selectedFeature.kind}
-                </span>
+              <div className="font-ui text-[10px] font-semibold" style={{ color: selectedInfo.accent ?? 'var(--ink-muted)' }}>
+                {selectedInfo.kind}
               </div>
-              <div className="font-display text-[13.5px] font-semibold leading-tight mt-0.5 truncate">
-                {selectedFeature.title}
+              <div className="font-display text-[13px] font-semibold truncate" style={{ color: 'var(--ink-loud)' }}>
+                {selectedInfo.title}
               </div>
-              {selectedFeature.subtitle && (
-                <div className="font-mono text-[10.5px] mt-0.5 truncate" style={{ color: 'var(--ink-body)' }}>
-                  {selectedFeature.subtitle}
+              {selectedInfo.subtitle && (
+                <div className="font-mono text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+                  {selectedInfo.subtitle}
                 </div>
               )}
             </div>
             <button
               type="button"
-              onClick={() => setSelectedFeature(null)}
-              aria-label="Close feature details"
-              className="p-0.5 rounded-[4px] cursor-pointer hover:bg-[var(--bg-subtle)] shrink-0"
+              onClick={() => setSelectedInfo(null)}
+              aria-label="Close detail card"
+              className="p-0.5 rounded hover:bg-[var(--bg-subtle)] cursor-pointer"
               style={{ color: 'var(--ink-muted)' }}
             >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div className="space-y-1 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--border)' }}>
-            {selectedFeature.details.map((row) => (
-              <div key={row.label} className="flex items-center justify-between gap-2">
-                <span style={{ color: 'var(--ink-muted)' }}>{row.label}</span>
-                <span className="font-medium tabular-nums truncate" style={{ color: 'var(--ink-loud)' }}>
-                  {row.value}
-                </span>
-              </div>
-            ))}
-          </div>
+          {selectedInfo.details.length > 0 && (
+            <div className="mt-2 pt-2 border-t space-y-1" style={{ borderColor: 'var(--border)' }}>
+              {selectedInfo.details.map((d) => (
+                <div key={d.label} className="flex justify-between font-ui text-[11px]">
+                  <span style={{ color: 'var(--ink-muted)' }}>{d.label}</span>
+                  <span className="font-medium" style={{ color: 'var(--ink-loud)' }}>{d.value}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Crisp Hover Tooltip */}
+      {/* Editorial Hover Tooltip */}
       {hoverTip && (
         <div
-          className="pointer-events-none absolute z-30 px-2.5 py-1.5 rounded-[6px] border font-ui max-w-[210px]"
+          className="absolute z-30 pointer-events-none rounded-[6px] border px-2.5 py-1.5 backdrop-blur-md max-w-[230px]"
           style={{
-            left: hoverTip.x,
-            top: hoverTip.y,
+            left: Math.min(hoverTip.x + 14, (containerRef.current?.clientWidth ?? 600) - 240),
+            top: Math.max(12, hoverTip.y - 12),
             backgroundColor: 'var(--surface-solid)',
-            borderColor: 'var(--border-strong)',
-            color: 'var(--ink-loud)',
+            borderColor: hoverTip.accent ?? 'var(--border-strong)',
             boxShadow: 'var(--shadow-editorial)',
           }}
         >
@@ -1791,15 +2128,25 @@ export default function GlobeMap({
                 style={{ backgroundColor: hoverTip.accent }}
               />
             )}
-            <span className="text-[11.5px] font-semibold truncate">{hoverTip.title}</span>
+            <span className="font-display text-[12px] font-semibold truncate" style={{ color: 'var(--ink-loud)' }}>
+              {hoverTip.title}
+            </span>
+            {hoverTip.badge && (
+              <span
+                className="ml-auto font-mono text-[9px] px-1 py-0.5 rounded border shrink-0"
+                style={{ borderColor: 'var(--border)', color: 'var(--ink-muted)' }}
+              >
+                {hoverTip.badge}
+              </span>
+            )}
           </div>
           {hoverTip.lane && (
-            <div className="font-mono text-[10px] mt-0.5 truncate" style={{ color: 'var(--ink-body)' }}>
+            <div className="font-ui text-[10.5px] truncate mt-0.5" style={{ color: 'var(--ink-body)' }}>
               {hoverTip.lane}
             </div>
           )}
           {hoverTip.meta && (
-            <div className="text-[10px] mt-0.5" style={{ color: 'var(--ink-muted)' }}>
+            <div className="font-ui text-[10px] truncate mt-0.5" style={{ color: 'var(--ink-muted)' }}>
               {hoverTip.meta}
             </div>
           )}

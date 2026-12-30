@@ -14,6 +14,7 @@ import {
   ShieldAlert,
   ArrowUpRight,
   Clock,
+  Crosshair,
 } from 'lucide-react';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useTheme } from '@/store/useThemeStore';
@@ -90,12 +91,16 @@ function ControlTower() {
   });
   const [layerCounts, setLayerCounts] = useState<Partial<Record<LayerToggleKey, number>>>({});
   const [entityCount, setEntityCount] = useState(0);
-  const [mapView, setMapView] = useState({ zoom: 2.05, latitude: 20 });
+  const [mapView, setMapView] = useState({ zoom: 1.85, latitude: 20 });
   const [coords, setCoords] = useState<{ lat: number; lng: number }>({ lat: 18.95, lng: 72.95 });
   const [flyToLocation, setFlyToLocation] = useState<{
     lat: number;
     lng: number;
     zoom?: number;
+    ts: number;
+  } | null>(null);
+  const [focusTarget, setFocusTarget] = useState<{
+    shipmentId: string;
     ts: number;
   } | null>(null);
 
@@ -186,7 +191,7 @@ function ControlTower() {
         e.preventDefault();
         setShowSearch(true);
       } else if (k === 'r') {
-        setFlyToLocation({ lat: 20, lng: 54, zoom: 2.05, ts: Date.now() });
+        setFlyToLocation({ lat: 20, lng: 54, zoom: 1.85, ts: Date.now() });
       }
     };
     window.addEventListener('keydown', onKey);
@@ -197,6 +202,12 @@ function ControlTower() {
     if (entity?.shipmentId) {
       setSelectedShipmentId(entity.shipmentId);
     }
+  }, []);
+
+  const handleFlyToShipment = useCallback((shipmentId: string) => {
+    setShowAlertsDrawer(false);
+    setFocusTarget({ shipmentId, ts: Date.now() });
+    setSelectedShipmentId(shipmentId);
   }, []);
 
   const handleInlineApprove = async () => {
@@ -342,7 +353,8 @@ function ControlTower() {
           <motion.button
             type="button"
             whileTap={reduced ? undefined : { scale: 0.96 }}
-            onClick={() => setShowAlertsDrawer(true)}
+            onClick={() => setShowAlertsDrawer((v) => !v)}
+            aria-expanded={showAlertsDrawer}
             aria-pressed={showAlertsDrawer}
             title="Open Disruptions & Recovery Drawer"
             className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[7px] border font-ui text-[12px] font-medium cursor-pointer transition-colors hover:bg-[var(--bg-subtle)] whitespace-nowrap"
@@ -405,7 +417,9 @@ function ControlTower() {
                 selectedShipmentId={selectedShipmentId}
                 modeFilter={modeFilter}
                 flyToLocation={flyToLocation}
+                focusTarget={focusTarget}
                 refreshKey={opsVersion}
+                onModeFilterChange={setModeFilter}
                 onEntityClick={handleEntityClick}
                 onEntityCountChange={setEntityCount}
                 onLayerCountsChange={setLayerCounts}
@@ -467,7 +481,7 @@ function ControlTower() {
             <motion.button
               type="button"
               whileTap={reduced ? undefined : { scale: 0.95 }}
-              onClick={() => setFlyToLocation({ lat: 20, lng: 54, zoom: 2.05, ts: Date.now() })}
+              onClick={() => setFlyToLocation({ lat: 20, lng: 54, zoom: 1.85, ts: Date.now() })}
               title="Reset view [R]"
               className="absolute bottom-3 right-3 z-20 inline-flex items-center gap-1 h-7 px-2.5 rounded-[6px] border font-ui text-[11px] font-medium cursor-pointer transition-colors hover:bg-[var(--surface-solid)]"
               style={{
@@ -562,15 +576,27 @@ function ControlTower() {
                 </p>
               </div>
               {topAlert && (
-                <button
-                  type="button"
-                  onClick={() => setActiveAlertIdForOptions(topAlert.id)}
-                  className="inline-flex items-center gap-1 font-ui text-[12px] font-medium cursor-pointer hover:underline whitespace-nowrap shrink-0 mt-0.5"
-                  style={{ color: 'var(--accent-primary)' }}
-                >
-                  Compare
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0 mt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleFlyToShipment(topAlert.shipment_id)}
+                    title="Locate shipment on map"
+                    className="inline-flex items-center gap-1 font-ui text-[12px] font-medium cursor-pointer hover:underline whitespace-nowrap"
+                    style={{ color: 'var(--ink-body)' }}
+                  >
+                    <Crosshair className="w-3.5 h-3.5" />
+                    Locate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveAlertIdForOptions(topAlert.id)}
+                    className="inline-flex items-center gap-1 font-ui text-[12px] font-medium cursor-pointer hover:underline whitespace-nowrap"
+                    style={{ color: 'var(--accent-primary)' }}
+                  >
+                    Compare
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               )}
             </div>
 
@@ -730,26 +756,28 @@ function ControlTower() {
         onSelectShipment={(sid) => setSelectedShipmentId(sid)}
       />
 
-      {/* Alerts Queue Drawer */}
+      {/* Alerts Queue Drawer (single clean sheet — AlertCenter renders embedded without nested sheet) */}
       <AnimatedSheet
         open={showAlertsDrawer}
         onClose={() => setShowAlertsDrawer(false)}
         widthClassName="w-[420px] max-w-[95vw]"
         ariaLabel="Disruptions and Recovery Drawer"
       >
-        <div className="flex-1 overflow-y-auto">
-          <AlertCenter
-            refreshKey={opsVersion}
-            onOpenInspector={(sid) => {
-              setShowAlertsDrawer(false);
-              setSelectedShipmentId(sid);
-            }}
-            onOpenOptions={(aid) => {
-              setShowAlertsDrawer(false);
-              setActiveAlertIdForOptions(aid);
-            }}
-          />
-        </div>
+        <AlertCenter
+          embedded
+          refreshKey={opsVersion}
+          onClose={() => setShowAlertsDrawer(false)}
+          onOpenCountChange={setOpenAlertTotal}
+          onFlyTo={handleFlyToShipment}
+          onOpenInspector={(sid) => {
+            setShowAlertsDrawer(false);
+            setSelectedShipmentId(sid);
+          }}
+          onOpenOptions={(aid) => {
+            setShowAlertsDrawer(false);
+            setActiveAlertIdForOptions(aid);
+          }}
+        />
       </AnimatedSheet>
 
       {/* Spacious Centered 3-Way Reroute Comparison Modal (never cramped in 440px drawer!) */}

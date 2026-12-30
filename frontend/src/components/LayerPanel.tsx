@@ -12,6 +12,8 @@ import {
   Activity,
   X,
   Filter,
+  Tag,
+  Compass,
 } from 'lucide-react';
 import {
   DEFAULT_ACTIVE_LAYERS,
@@ -30,11 +32,12 @@ export interface LayerPanelProps {
 }
 
 interface LayerItem {
-  key: LayerToggleKey;
+  key: string;
   label: string;
   description: string;
   icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
   count?: number;
+  defaultOn?: boolean;
 }
 
 interface LayerCategory {
@@ -103,8 +106,11 @@ function LayerPanel({
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [onClose]);
 
-  const toggle = (key: LayerToggleKey) => {
-    setActiveLayers((prev) => ({ ...prev, [key]: !prev[key] }));
+  const toggle = (key: string, defaultOn = false) => {
+    setActiveLayers((prev) => {
+      const current = prev[key] === undefined ? defaultOn : Boolean(prev[key]);
+      return { ...prev, [key]: !current };
+    });
   };
 
   const getEntityCount = (key: LayerToggleKey): number | undefined => {
@@ -198,6 +204,20 @@ function LayerPanel({
           description: 'Real-time daylight & night hemisphere boundary',
           icon: Sun,
         },
+        {
+          key: 'chokepoints',
+          label: 'Maritime Chokepoints',
+          description: 'Suez, Hormuz, Malacca, Panama & strategic straits',
+          icon: Compass,
+          defaultOn: true,
+        },
+        {
+          key: 'labels',
+          label: 'Map & Hub Labels',
+          description: 'City, country, port LOCODE & chokepoint labels',
+          icon: Tag,
+          defaultOn: true,
+        },
       ],
     },
   ];
@@ -251,7 +271,7 @@ function LayerPanel({
       </div>
 
       {/* Layer Groups */}
-      <div className="flex flex-col gap-3.5 max-h-[65vh] overflow-y-auto pr-0.5">
+      <div className="flex flex-col gap-2.5 max-h-[72vh] overflow-y-auto pr-0.5">
         {categories.map((category) => (
           <div key={category.title} className="flex flex-col gap-1.5">
             <span
@@ -263,7 +283,10 @@ function LayerPanel({
 
             <div className="flex flex-col gap-1">
               {category.items.map((item) => {
-                const isActive = Boolean(activeLayers[item.key]);
+                const isActive =
+                  activeLayers[item.key] === undefined
+                    ? Boolean(item.defaultOn)
+                    : Boolean(activeLayers[item.key]);
                 const Icon = item.icon;
 
                 return (
@@ -272,8 +295,8 @@ function LayerPanel({
                     type="button"
                     role="switch"
                     aria-checked={isActive}
-                    onClick={() => toggle(item.key)}
-                    className="w-full flex items-center justify-between p-2 rounded-[4px] border text-left transition-colors cursor-pointer"
+                    onClick={() => toggle(item.key, item.defaultOn)}
+                    className="w-full flex items-center justify-between px-2 py-1.5 rounded-[4px] border text-left transition-colors cursor-pointer"
                     style={{
                       backgroundColor: isActive
                         ? 'color-mix(in srgb, var(--accent-primary) 7%, var(--surface-solid))'
