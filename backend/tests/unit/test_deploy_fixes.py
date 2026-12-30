@@ -330,6 +330,93 @@ async def test_readyz_returns_503_immediately_when_all_db_init_failed() -> None:
 
 
 @pytest.mark.asyncio
+async def test_alert_options_uses_ttl_cache_and_clears(
+    client: AsyncClient,
+    db_session,
+    make_location,
+    make_shipment,
+    make_order,
+    seed_admin_user,
+    auth_headers_factory,
+) -> None:
+    """GET /api/alerts/{id}/options must cache results for repeated requests within TTL."""
+    from datetime import UTC, datetime, timedelta
+    from nexafreight.api.routes.alerts import clear_options_cache
+    from nexafreight.enums import (
+        AlertSeverity,
+        AlertStatus,
+        DecisionAction,
+        DisruptionStatus,
+        DisruptionType,
+        ShipmentStatus,
+        TransportMode,
+    )
+    from nexafreight.models import Alert, Disruption
+    from nexafreight.services.reroute_engine import RerouteOption
+
+    clear_options_cache()
+    origin = await make_location(locode="NLRTM", name="Rotterdam", country_code="NL", latitude=51.9, longitude=4.5)
+    dest = await make_location(locode="DEHAM", name="Hamburg", country_code="DE", latitude=53.55, longitude=9.99)
+    shipment = await make_shipment(
+        origin=origin,
+        destination=dest,
+        status=ShipmentStatus.IN_TRANSIT,
+        primary_transport_mode=TransportMode.ROAD,
+        container_count=1,
+    )
+    await make_order(order_number="ORD-CACHE-1", shipment=shipment)
+    disruption = Disruption(
+        shipment_id=shipment.id,
+        disruption_type=DisruptionType.VESSEL_DELAY,
+        status=DisruptionStatus.ACTIVE,
+        description="Test delay",
+        detected_at=datetime.now(UTC) - timedelta(hours=1),
+    )
+    db_session.add(disruption)
+    await db_session.flush()
+    alert = Alert(
+        shipment_id=shipment.id,
+        disruption_id=disruption.id,
+        severity=AlertSeverity.HIGH,
+        status=AlertStatus.OPEN,
+        financial_exposure=1000.0,
+    )
+    db_session.add(alert)
+    await db_session.commit()
+
+    fake_option = RerouteOption(
+        option_key="ACCEPT_DELAY",
+        action=DecisionAction.ACCEPT_DELAY,
+        display_name="Accept delay",
+        description="Keep current route",
+        revised_eta=datetime.now(UTC) + timedelta(days=2),
+        cost_delta_usd=0.0,
+        sla_penalty_usd=0.0,
+        demurrage_usd=0.0,
+        carbon_cost_usd=0.0,
+        co2_delta_kg=0.0,
+        sla_breaches=0,
+        total_impact_usd=0.0,
+        recommended=True,
+    )
+    headers = auth_headers_factory(seed_admin_user)
+    mock_gen = AsyncMock(return_value=[fake_option])
+    try:
+        with patch("nexafreight.api.routes.alerts.generate_options", mock_gen):
+            r1 = await client.get(f"/api/alerts/{alert.id}/options", headers=headers)
+            r2 = await client.get(f"/api/alerts/{alert.id}/options", headers=headers)
+            assert r1.status_code == 200
+            assert r2.status_code == 200
+            assert mock_gen.await_count == 1
+            clear_options_cache()
+            r3 = await client.get(f"/api/alerts/{alert.id}/options", headers=headers)
+            assert r3.status_code == 200
+            assert mock_gen.await_count == 2
+    finally:
+        clear_options_cache()
+
+
+@pytest.mark.asyncio
 async def test_production_lifespan_skips_create_all_and_uses_20s_timeout() -> None:
     """In production, lifespan DB probe must skip Base.metadata.create_all (Alembic owns schema) and allow 20s."""
     import asyncio

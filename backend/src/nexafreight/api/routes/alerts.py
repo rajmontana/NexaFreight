@@ -10,6 +10,7 @@ ResourceNotFoundError → 404, ForbiddenError → 403.
 from __future__ import annotations
 
 import json
+import time
 
 from fastapi import APIRouter, Body, Depends, Query
 from fastapi.responses import JSONResponse
@@ -39,6 +40,15 @@ from nexafreight.services.decision_executor import execute_decision
 from nexafreight.services.reroute_engine import generate_options
 
 router = APIRouter()
+
+_OPTIONS_CACHE_TTL_SECONDS = 300.0
+_OPTIONS_CACHE_MAX_ENTRIES = 64
+_OPTIONS_CACHE: dict[str, tuple[float, OptionsOut]] = {}
+
+
+def clear_options_cache() -> None:
+    """Clear the in-memory alert reroute options TTL cache."""
+    _OPTIONS_CACHE.clear()
 
 
 def _alert_out(alert: Alert) -> AlertOut:
@@ -243,11 +253,20 @@ async def get_options(
 ) -> OptionsOut:
     """Return exactly 3 scored reroute options (plan §Phase 5)."""
     alert = await _get_alert(session, alert_id)
+    now = time.monotonic()
+    cached = _OPTIONS_CACHE.get(alert.id)
+    if cached is not None and (now - cached[0]) < _OPTIONS_CACHE_TTL_SECONDS:
+        return cached[1]
     options = await generate_options(session, alert)
     # A decision row may already exist (idempotent approve) — still render options.
-    return OptionsOut(
+    response = OptionsOut(
         options=[RerouteOptionOut(**option.to_dict()) for option in options]
     )
+    if len(_OPTIONS_CACHE) >= _OPTIONS_CACHE_MAX_ENTRIES:
+        oldest_key = min(_OPTIONS_CACHE, key=lambda k: _OPTIONS_CACHE[k][0])
+        _OPTIONS_CACHE.pop(oldest_key, None)
+    _OPTIONS_CACHE[alert.id] = (now, response)
+    return response
 
 
 @router.post("/{alert_id}/approve", status_code=201)
@@ -274,6 +293,7 @@ async def approve_option(
         session, alert_id=alert_id, option_key=option_key, user=current_user
     )
     await session.commit()
+    _OPTIONS_CACHE.pop(alert_id, None)
 
     return {
         "decision_id": decision.id,

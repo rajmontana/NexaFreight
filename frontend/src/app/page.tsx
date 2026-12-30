@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -119,6 +119,7 @@ function ControlTower() {
   const [selectedOptionKey, setSelectedOptionKey] = useState<string | null>(null);
   const [inlineExecuting, setInlineExecuting] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
+  const cachedAlertOptionsRef = useRef<{ opsVersion: number; alertId: string } | null>(null);
 
   const loadAlertsSummary = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -128,32 +129,42 @@ function ControlTower() {
       setOpenAlerts(list);
       setOpenAlertTotal(res?.open_count ?? res?.total ?? list.length);
       if (list[0]?.id) {
-        try {
-          const optRes = await getAlertOptions(list[0].id);
-          const opts = optRes?.options ?? [];
-          setInlineOptions(opts);
-          const rec = opts.find((o) => o.recommended) ?? opts[0];
-          if (rec) setSelectedOptionKey(rec.option_key);
-        } catch {
-          setInlineOptions([]);
+        const topAlertId = list[0].id;
+        const cached = cachedAlertOptionsRef.current;
+        if (!cached || cached.alertId !== topAlertId || cached.opsVersion !== opsVersion) {
+          try {
+            const optRes = await getAlertOptions(topAlertId);
+            const opts = optRes?.options ?? [];
+            setInlineOptions(opts);
+            const rec = opts.find((o) => o.recommended) ?? opts[0];
+            if (rec) setSelectedOptionKey(rec.option_key);
+            cachedAlertOptionsRef.current = { opsVersion, alertId: topAlertId };
+          } catch {
+            setInlineOptions([]);
+          }
         }
       } else {
         setInlineOptions([]);
         setSelectedOptionKey(null);
+        cachedAlertOptionsRef.current = null;
       }
     } catch {
       // Keep previous list on transient error
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, opsVersion]);
 
   useEffect(() => {
     const t = setTimeout(() => void loadAlertsSummary(), 0);
-    const iv = setInterval(() => void loadAlertsSummary(), 30_000);
+    const iv = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        void loadAlertsSummary();
+      }
+    }, 120_000);
     return () => {
       clearTimeout(t);
       clearInterval(iv);
     };
-  }, [loadAlertsSummary, opsVersion]);
+  }, [loadAlertsSummary]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

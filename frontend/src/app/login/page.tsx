@@ -65,7 +65,6 @@ function LoginForm() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [demoFilled, setDemoFilled] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -119,7 +118,6 @@ function LoginForm() {
     setEmail(DEMO_EMAIL);
     setPassword(DEMO_PASSWORD);
     setError(null);
-    setDemoFilled(true);
     emailRef.current?.focus();
   }
 
@@ -276,7 +274,6 @@ function LoginForm() {
               value={email}
               onChange={(e) => {
                 setEmail(e.target.value);
-                if (demoFilled) setDemoFilled(false);
               }}
               placeholder="name@company.com"
               disabled={loading}
@@ -307,7 +304,6 @@ function LoginForm() {
                 value={password}
                 onChange={(e) => {
                   setPassword(e.target.value);
-                  if (demoFilled) setDemoFilled(false);
                 }}
                 placeholder="Enter your password"
                 disabled={loading}
@@ -399,7 +395,6 @@ function LoginForm() {
             <button
               type="button"
               onClick={handleFillDemo}
-              title={`Populate ${DEMO_EMAIL}`}
               className="font-medium underline underline-offset-[3px] cursor-pointer transition-opacity hover:opacity-80"
               style={{
                 color: isNight ? '#9CC6FF' : '#1F4D74',
@@ -411,14 +406,6 @@ function LoginForm() {
               Fill operator credentials
             </button>
           </p>
-          {demoFilled && (
-            <p
-              className="mt-1.5 font-mono text-[11px]"
-              style={{ color: isNight ? '#9DA7B8' : '#5B594F' }}
-            >
-              {DEMO_EMAIL}
-            </p>
-          )}
         </footer>
       </motion.main>
 
