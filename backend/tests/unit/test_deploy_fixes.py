@@ -1143,4 +1143,58 @@ async def test_retention_prune_trims_only_aged_rows(db_session) -> None:
     assert remaining == {"new-1"}
 
 
+def test_supabase_pooler_uses_bounded_pool_while_neon_uses_nullpool() -> None:
+    """Supabase production pooler must reuse a small warm pool; Neon keeps NullPool."""
+    from sqlalchemy.pool import NullPool
+
+    from nexafreight.database import create_engine
+
+    supa_settings = Settings(
+        _env_file=None,
+        environment="production",
+        database_url_override="postgresql+asyncpg://u:p@aws-1-eu-west-1.pooler.supabase.com:6543/postgres",
+        jwt_secret=SecretStr("s" * 40),
+    )
+    neon_settings = Settings(
+        _env_file=None,
+        environment="production",
+        database_url_override="postgresql+asyncpg://u:p@ep-cool-pooler.us-east-2.aws.neon.tech:5432/neondb",
+        jwt_secret=SecretStr("n" * 40),
+    )
+    supa_engine = create_engine(supa_settings)
+    neon_engine = create_engine(neon_settings)
+    try:
+        assert not isinstance(supa_engine.sync_engine.pool, NullPool)
+        assert supa_engine.sync_engine.pool.size() == 3
+        assert isinstance(neon_engine.sync_engine.pool, NullPool)
+    finally:
+        supa_engine.sync_engine.dispose()
+        neon_engine.sync_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_analytics_ttl_cache_avoids_repeat_queries_and_clears(
+    client,
+    seed_admin_user,
+    auth_headers_factory,
+) -> None:
+    """Analytics summary must hit the 60s TTL cache on repeat calls and reset cleanly."""
+    from nexafreight.api.routes.analytics import clear_analytics_cache
+
+    clear_analytics_cache()
+    headers = auth_headers_factory(seed_admin_user)
+    try:
+        r1 = await client.get("/api/analytics/summary", headers=headers)
+        assert r1.status_code == 200
+        with patch("nexafreight.api.routes.analytics.select", side_effect=AssertionError("should use cache")):
+            r2 = await client.get("/api/analytics/summary", headers=headers)
+        assert r2.status_code == 200
+        assert r2.json() == r1.json()
+        clear_analytics_cache()
+        r3 = await client.get("/api/analytics/summary", headers=headers)
+        assert r3.status_code == 200
+    finally:
+        clear_analytics_cache()
+
+
 

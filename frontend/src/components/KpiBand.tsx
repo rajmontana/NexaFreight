@@ -102,10 +102,12 @@ function Tile({
   kpi,
   strokeColor,
   alarm,
+  loading,
 }: {
   kpi: Kpi;
   strokeColor: string;
   alarm?: boolean;
+  loading?: boolean;
 }) {
   const gradId = useId().replace(/:/g, '');
   const mounted = useSyncExternalStore(
@@ -116,10 +118,12 @@ function Tile({
 
   const sparkData = useMemo(() => buildSparkPoints(kpi), [kpi]);
   const dead = !kpi.available || kpi.value === null;
+  const isInitialLoading = Boolean(loading && dead);
 
   return (
     <article
       data-kpi={kpi.key}
+      aria-busy={isInitialLoading || undefined}
       title={`${tileTitle(kpi.key)} — ${kpi.source} [${kpi.provenance}]`}
       className="rounded-[6px] border px-3.5 py-3 [@media(max-height:780px)]:py-2 flex flex-col justify-between gap-2 [@media(max-height:780px)]:gap-1 min-w-0 transition-colors"
       style={{
@@ -135,13 +139,22 @@ function Tile({
         >
           {tileTitle(kpi.key)}
         </span>
-        <ProvenanceChip provenance={kpi.provenance} size="xs" />
+        {isInitialLoading ? (
+          <span
+            className="font-mono text-[9.5px] px-1.5 py-0.5 rounded-full"
+            style={{ color: 'var(--ink-muted)', backgroundColor: 'var(--bg-subtle)' }}
+          >
+            LOADING
+          </span>
+        ) : (
+          <ProvenanceChip provenance={kpi.provenance} size="xs" />
+        )}
       </div>
 
       <div className="flex items-end justify-between gap-2 min-w-0">
         <div className="min-w-0 flex-1">
           <div
-            className="font-display text-[22px] xl:text-[25px] [@media(max-height:780px)]:text-[20px] font-semibold leading-none tracking-tight tabular-nums whitespace-nowrap"
+            className={`font-display text-[22px] xl:text-[25px] [@media(max-height:780px)]:text-[20px] font-semibold leading-none tracking-tight tabular-nums whitespace-nowrap ${isInitialLoading ? 'animate-pulse' : ''}`}
             style={{
               color: dead
                 ? 'var(--ink-muted)'
@@ -150,7 +163,9 @@ function Tile({
                   : 'var(--ink-loud)',
             }}
           >
-            {dead ? (
+            {isInitialLoading ? (
+              '—'
+            ) : dead ? (
               'NO DATA'
             ) : (
               <SlidingNumber
@@ -162,15 +177,16 @@ function Tile({
           <div
             className="font-ui text-[11px] leading-snug mt-1 tabular-nums line-clamp-2"
             style={{
-              color:
-                kpi.key === 'on_time' || kpi.key === 'scope3'
+              color: isInitialLoading
+                ? 'var(--ink-muted)'
+                : kpi.key === 'on_time' || kpi.key === 'scope3'
                   ? 'var(--status-jade)'
                   : alarm
                     ? 'var(--status-crimson)'
                     : 'var(--ink-muted)',
             }}
           >
-            {kpi.detail}
+            {isInitialLoading ? 'Fetching live metrics…' : kpi.detail}
           </div>
         </div>
 
@@ -201,7 +217,7 @@ function Tile({
 
 export default function KpiBand({
   window = 'month',
-  pollMs = 30_000,
+  pollMs = 90_000,
   refreshKey = 0,
   className = '',
 }: KpiBandProps) {
@@ -241,10 +257,10 @@ export default function KpiBand({
     >
       {/* 2x2 KPI Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <Tile kpi={kpis.onTime} strokeColor={colors.onTime} />
-        <Tile kpi={kpis.exposure} strokeColor={colors.exposure} />
-        <Tile kpi={kpis.atRisk} strokeColor={colors.atRisk} alarm={atRiskAlarm} />
-        <Tile kpi={kpis.scope3} strokeColor={colors.scope3} />
+        <Tile kpi={kpis.onTime} strokeColor={colors.onTime} loading={loading} />
+        <Tile kpi={kpis.exposure} strokeColor={colors.exposure} loading={loading} />
+        <Tile kpi={kpis.atRisk} strokeColor={colors.atRisk} alarm={atRiskAlarm} loading={loading} />
+        <Tile kpi={kpis.scope3} strokeColor={colors.scope3} loading={loading} />
       </div>
 
       {/* Compact Fleet Context & Freshness Footer */}

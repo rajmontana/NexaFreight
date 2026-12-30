@@ -19,11 +19,12 @@ Per shipment two financial states:
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -60,6 +61,29 @@ from nexafreight.services.financial_engine import (
 router = APIRouter()
 
 TONNES_PER_CONTAINER = 14.0
+
+_ANALYTICS_CACHE_TTL_SECONDS = 60.0
+_ANALYTICS_CACHE: dict[tuple[int, str], tuple[float, object]] = {}
+
+
+def clear_analytics_cache() -> None:
+    """Clear the in-memory analytics TTL cache."""
+    _ANALYTICS_CACHE.clear()
+
+
+def _cache_get(session: AsyncSession, key: str):
+    cache_key = (id(session.get_bind()), key)
+    hit = _ANALYTICS_CACHE.get(cache_key)
+    if hit is not None and (time.monotonic() - hit[0]) < _ANALYTICS_CACHE_TTL_SECONDS:
+        return hit[1]
+    return None
+
+
+def _cache_set(session: AsyncSession, key: str, value: object) -> None:
+    if len(_ANALYTICS_CACHE) > 64:
+        oldest = min(_ANALYTICS_CACHE, key=lambda k: _ANALYTICS_CACHE[k][0])
+        _ANALYTICS_CACHE.pop(oldest, None)
+    _ANALYTICS_CACHE[(id(session.get_bind()), key)] = (time.monotonic(), value)
 
 #: Window bounds (days ahead of now) for the scorecard surfacing.
 WINDOW_DAYS: dict[str, float] = {"day": 1.0, "week": 7.0, "month": 30.0}
@@ -343,7 +367,12 @@ async def scorecard(
     _user: User = Depends(get_current_user),
 ) -> AnalyticsFinancialResponse:
     """Finance scorecard: day/week/month windows with rows per shipment."""
-    return await _scorecard_payload(session)
+    cached = _cache_get(session, "scorecard")
+    if cached is not None:
+        return cached  # type: ignore[return-value]
+    payload = await _scorecard_payload(session)
+    _cache_set(session, "scorecard", payload)
+    return payload
 
 
 @router.get("/financial", response_model=AnalyticsFinancialResponse)
@@ -355,7 +384,12 @@ async def financial(
 
     Same payload as /scorecard — both are the fleet financial rollup.
     """
-    return await _scorecard_payload(session)
+    cached = _cache_get(session, "scorecard")
+    if cached is not None:
+        return cached  # type: ignore[return-value]
+    payload = await _scorecard_payload(session)
+    _cache_set(session, "scorecard", payload)
+    return payload
 
 
 @router.get("/summary", response_model=AnalyticsSummaryResponse)
@@ -364,6 +398,9 @@ async def summary(
     _user: User = Depends(get_current_user),
 ) -> AnalyticsSummaryResponse:
     """Fleet-state summary (shipments by status, late orders, open alerts)."""
+    cached = _cache_get(session, "summary")
+    if cached is not None:
+        return cached  # type: ignore[return-value]
     shipments = list(
         (
             await session.execute(
@@ -400,41 +437,33 @@ async def summary(
         )
 
     # Orders late count — apply active-world guard so historical DataCo orders
-    # (15k+ rows) don't inflate the breach count to ~35k.
+    # (15k+ rows) don't inflate the breach count to ~35k. Use SQL COUNT(*).
     from nexafreight.models import Order as OrderModel
 
-    late_count = len(
-        list(
-            (
-                await session.execute(
-                    select(OrderModel)
-                    .join(Shipment, OrderModel.shipment_id == Shipment.id)
-                    .where(
-                        OrderModel.sla_status == OrderSlaStatus.LATE,
-                        _active_world_filter(),
-                    )
+    late_count = int(
+        (
+            await session.execute(
+                select(func.count(OrderModel.id))
+                .join(Shipment, OrderModel.shipment_id == Shipment.id)
+                .where(
+                    OrderModel.sla_status == OrderSlaStatus.LATE,
+                    _active_world_filter(),
                 )
             )
-            .scalars()
-            .all()
-        )
+        ).scalar_one()
     )
 
-    open_alerts = len(
-        list(
-            (
-                await session.execute(
-                    select(Alert)
-                    .join(Shipment, Alert.shipment_id == Shipment.id)
-                    .where(Alert.status == AlertStatus.OPEN, _active_world_filter())
-                )
+    open_alerts = int(
+        (
+            await session.execute(
+                select(func.count(Alert.id))
+                .join(Shipment, Alert.shipment_id == Shipment.id)
+                .where(Alert.status == AlertStatus.OPEN, _active_world_filter())
             )
-            .scalars()
-            .all()
-        )
+        ).scalar_one()
     )
 
-    return AnalyticsSummaryResponse(
+    response = AnalyticsSummaryResponse(
         total_shipments=len(shipments),
         in_transit=total_in_transit,
         delivered=total_delivered,
@@ -445,6 +474,8 @@ async def summary(
         shipments=shipments_out,
         provenance="DERIVED",
     )
+    _cache_set(session, "summary", response)
+    return response
 
 
 @router.get("/sla", response_model=AnalyticsSlaResponse)
@@ -453,6 +484,9 @@ async def sla_board(
     _user: User = Depends(get_current_user),
 ) -> AnalyticsSlaResponse:
     """Per-shipment SLA risk rows (in transit, or any non-empty shipment)."""
+    cached = _cache_get(session, "sla")
+    if cached is not None:
+        return cached  # type: ignore[return-value]
     now = datetime.now(UTC)
     shipments = list(
         (
@@ -502,7 +536,9 @@ async def sla_board(
                 delay_days=delay_days,
             )
         )
-    return AnalyticsSlaResponse(rows=rows, provenance="DERIVED")
+    response = AnalyticsSlaResponse(rows=rows, provenance="DERIVED")
+    _cache_set(session, "sla", response)
+    return response
 
 
 @router.get("/esg", response_model=AnalyticsEsgResponse)
@@ -511,6 +547,9 @@ async def esg_rail(
     _user: User = Depends(get_current_user),
 ) -> AnalyticsEsgResponse:
     """CO2 per shipment + vs-air comparison."""
+    cached = _cache_get(session, "esg")
+    if cached is not None:
+        return cached  # type: ignore[return-value]
     shipments = list(
         (
             await session.execute(
@@ -564,4 +603,6 @@ async def esg_rail(
                 ),
             )
         )
-    return AnalyticsEsgResponse(rows=rows, route_breakdown=breakdown, provenance="DERIVED")
+    response = AnalyticsEsgResponse(rows=rows, route_breakdown=breakdown, provenance="DERIVED")
+    _cache_set(session, "esg", response)
+    return response

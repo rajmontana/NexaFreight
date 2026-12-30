@@ -10,7 +10,7 @@ import {
   type StyleSpecification,
 } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { ChevronDown, ChevronUp, Compass, Maximize2, Minus, Plus, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Maximize2, Minus, Plus, X } from 'lucide-react';
 
 import {
   getAlerts,
@@ -34,6 +34,7 @@ import { useSSEPositions } from '@/hooks/useSSEPositions';
 import { useReducedMotionPref } from '@/hooks/useReducedMotionPref';
 import type { LayerToggleKey, MapProjection, ThemeMode, TransportModeFilter } from '@/types/panels';
 import { getTrajectoryHex } from './globeLighting';
+import FallbackWorldMap from './FallbackWorldMap';
 import {
   facingForHeading,
   isometricIconId,
@@ -753,6 +754,8 @@ export default function GlobeMap({
 
   const [styleVersion, setStyleVersion] = useState(0);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [fallbackZoomOverride, setFallbackZoomOverride] = useState<{ delta: number; ts: number } | null>(null);
+  const fallbackResetRef = useRef<(() => void) | null>(null);
   const [legendExpanded, setLegendExpanded] = useState(true);
   const [routesFc, setRoutesFc] = useState<RouteFeatureCollection | null>(null);
   const [portsFc, setPortsFc] = useState<PortFeatureCollection | null>(null);
@@ -1425,6 +1428,10 @@ export default function GlobeMap({
 
     map.on('error', (evt) => {
       const msg = String(evt?.error?.message ?? '');
+      if (msg.toLowerCase().includes('webgl')) {
+        setWebglError(msg);
+        return;
+      }
       if (
         !fallbackUsedRef.current &&
         (msg.toLowerCase().includes('fetch') || msg.toLowerCase().includes('style')) &&
@@ -1434,6 +1441,11 @@ export default function GlobeMap({
         styleReadyRef.current = false;
         map.setStyle(buildOfflineFallbackStyle(themeRef.current));
       }
+    });
+
+    map.getCanvas().addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      setWebglError('WebGL2 context lost — switched to 2D SVG map.');
     });
 
     map.on('mousemove', (e) => {
@@ -1725,6 +1737,10 @@ export default function GlobeMap({
   }, [focusTarget, allAssets, routeLookup, reducedMotion]);
 
   const applyZoom = (delta: number) => {
+    if (webglError) {
+      setFallbackZoomOverride({ delta, ts: Date.now() });
+      return;
+    }
     const map = mapRef.current;
     if (!map) return;
     map.easeTo({
@@ -1736,25 +1752,6 @@ export default function GlobeMap({
   const night = theme === 'night';
   const crimsonHex = night ? '#E54D62' : '#B63245';
 
-  if (webglError) {
-    return (
-      <div
-        className="w-full h-full rounded-[10px] border flex flex-col items-center justify-center gap-2 p-6 text-center"
-        style={{
-          backgroundColor: 'var(--surface-solid)',
-          borderColor: 'var(--border)',
-          color: 'var(--ink-loud)',
-        }}
-      >
-        <Compass className="w-6 h-6" style={{ color: 'var(--ink-muted)' }} />
-        <p className="font-display text-[14px] font-semibold m-0">Interactive map unavailable</p>
-        <p className="font-ui text-[12px] m-0 max-w-sm" style={{ color: 'var(--ink-muted)' }}>
-          {webglError}
-        </p>
-      </div>
-    );
-  }
-
   return (
     <div
       className="relative w-full h-full rounded-[10px] border overflow-hidden select-none"
@@ -1764,7 +1761,39 @@ export default function GlobeMap({
         boxShadow: 'var(--shadow-editorial)',
       }}
     >
-      <div ref={containerRef} className="w-full h-full" aria-label="Control Tower Freight Map" />
+      {webglError ? (
+        <FallbackWorldMap
+          theme={theme}
+          routes={visibleRoutes}
+          assets={visibleAssets}
+          ports={portData}
+          disruptions={disruptionNodes}
+          showPorts={Boolean(activeLayers.ports)}
+          showDisruptions={Boolean(activeLayers.disruptions)}
+          showChokepoints={activeLayers.chokepoints !== false}
+          showLabels={activeLayers.labels !== false}
+          selectedShipmentId={selectedShipmentId}
+          flyToLocation={flyToLocation}
+          focusTarget={focusTarget}
+          zoomOverride={fallbackZoomOverride}
+          onResetRef={(fn) => {
+            fallbackResetRef.current = fn;
+          }}
+          onMouseCoords={onMouseCoords}
+          onSelectShipment={(shipmentId, label, mode) => {
+            setSelectedInfo(null);
+            onEntityClickRef.current?.({
+              type: 'asset',
+              id: shipmentId,
+              shipmentId,
+              label,
+              mode,
+            });
+          }}
+        />
+      ) : (
+        <div ref={containerRef} className="w-full h-full" aria-label="Control Tower Freight Map" />
+      )}
 
       {/* Top-Right Operational Legend (Clickable Modes + Live Counts + Status Key) */}
       <aside

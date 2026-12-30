@@ -132,15 +132,19 @@ def create_engine(settings: Settings | None = None, *, echo: bool | None = None)
 
     if not is_sqlite:
         # Serverless optimization: use NullPool on pooled Neon endpoints or in production
-        # to allow compute to scale to 0 when idle without holding open TCP connections
-        if "-pooler." in database_url or settings.is_production:
+        # Use NullPool only for Neon serverless endpoints that scale to 0 when
+        # idle. For Supabase / persistent Postgres (including Supavisor pooler),
+        # keep a tiny bounded pool so warm TLS connections are reused instead of
+        # paying a fresh cross-region TCP+TLS+SCRAM handshake on every request.
+        if "neon.tech" in database_url.lower():
             from sqlalchemy.pool import NullPool
             engine_kwargs["poolclass"] = NullPool
         else:
             engine_kwargs.update(
-                pool_size=5,
-                max_overflow=10,
-                pool_recycle=300,
+                pool_size=3,
+                max_overflow=2,
+                pool_recycle=180,
+                pool_timeout=15,
                 pool_pre_ping=True,
             )
 

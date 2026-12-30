@@ -9,6 +9,7 @@ ResourceNotFoundError → 404, ForbiddenError → 403.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 
@@ -36,19 +37,22 @@ from nexafreight.schemas.ops import (
     RerouteOptionOut,
     SlaBreachOut,
 )
+from nexafreight.api.routes.analytics import clear_analytics_cache
 from nexafreight.services.decision_executor import execute_decision
 from nexafreight.services.reroute_engine import generate_options
 
 router = APIRouter()
 
-_OPTIONS_CACHE_TTL_SECONDS = 300.0
+_OPTIONS_CACHE_TTL_SECONDS = 900.0
 _OPTIONS_CACHE_MAX_ENTRIES = 64
 _OPTIONS_CACHE: dict[str, tuple[float, OptionsOut]] = {}
+_OPTIONS_LOCKS: dict[str, asyncio.Lock] = {}
 
 
 def clear_options_cache() -> None:
     """Clear the in-memory alert reroute options TTL cache."""
     _OPTIONS_CACHE.clear()
+    _OPTIONS_LOCKS.clear()
 
 
 def _alert_out(alert: Alert) -> AlertOut:
@@ -257,16 +261,22 @@ async def get_options(
     cached = _OPTIONS_CACHE.get(alert.id)
     if cached is not None and (now - cached[0]) < _OPTIONS_CACHE_TTL_SECONDS:
         return cached[1]
-    options = await generate_options(session, alert)
-    # A decision row may already exist (idempotent approve) — still render options.
-    response = OptionsOut(
-        options=[RerouteOptionOut(**option.to_dict()) for option in options]
-    )
-    if len(_OPTIONS_CACHE) >= _OPTIONS_CACHE_MAX_ENTRIES:
-        oldest_key = min(_OPTIONS_CACHE, key=lambda k: _OPTIONS_CACHE[k][0])
-        _OPTIONS_CACHE.pop(oldest_key, None)
-    _OPTIONS_CACHE[alert.id] = (now, response)
-    return response
+    lock = _OPTIONS_LOCKS.setdefault(alert.id, asyncio.Lock())
+    async with lock:
+        now = time.monotonic()
+        cached = _OPTIONS_CACHE.get(alert.id)
+        if cached is not None and (now - cached[0]) < _OPTIONS_CACHE_TTL_SECONDS:
+            return cached[1]
+        options = await generate_options(session, alert)
+        # A decision row may already exist (idempotent approve) — still render options.
+        response = OptionsOut(
+            options=[RerouteOptionOut(**option.to_dict()) for option in options]
+        )
+        if len(_OPTIONS_CACHE) >= _OPTIONS_CACHE_MAX_ENTRIES:
+            oldest_key = min(_OPTIONS_CACHE, key=lambda k: _OPTIONS_CACHE[k][0])
+            _OPTIONS_CACHE.pop(oldest_key, None)
+        _OPTIONS_CACHE[alert.id] = (now, response)
+        return response
 
 
 @router.post("/{alert_id}/approve", status_code=201)
@@ -294,6 +304,7 @@ async def approve_option(
     )
     await session.commit()
     _OPTIONS_CACHE.pop(alert_id, None)
+    clear_analytics_cache()
 
     return {
         "decision_id": decision.id,

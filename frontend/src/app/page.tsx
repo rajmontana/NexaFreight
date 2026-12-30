@@ -115,7 +115,9 @@ function ControlTower() {
 
   const [openAlerts, setOpenAlerts] = useState<Alert[]>([]);
   const [openAlertTotal, setOpenAlertTotal] = useState<number>(0);
+  const [alertsLoaded, setAlertsLoaded] = useState(false);
   const [inlineOptions, setInlineOptions] = useState<RerouteOption[]>([]);
+  const [inlineOptionsLoading, setInlineOptionsLoading] = useState(false);
   const [selectedOptionKey, setSelectedOptionKey] = useState<string | null>(null);
   const [inlineExecuting, setInlineExecuting] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
@@ -128,30 +130,41 @@ function ControlTower() {
       const list = res?.alerts ?? [];
       setOpenAlerts(list);
       setOpenAlertTotal(res?.open_count ?? res?.total ?? list.length);
-      if (list[0]?.id) {
-        const topAlertId = list[0].id;
-        const cached = cachedAlertOptionsRef.current;
-        if (!cached || cached.alertId !== topAlertId || cached.opsVersion !== opsVersion) {
-          try {
-            const optRes = await getAlertOptions(topAlertId);
-            const opts = optRes?.options ?? [];
-            setInlineOptions(opts);
-            const rec = opts.find((o) => o.recommended) ?? opts[0];
-            if (rec) setSelectedOptionKey(rec.option_key);
-            cachedAlertOptionsRef.current = { opsVersion, alertId: topAlertId };
-          } catch {
-            setInlineOptions([]);
-          }
-        }
-      } else {
+      setAlertsLoaded(true);
+      if (!list[0]?.id) {
         setInlineOptions([]);
         setSelectedOptionKey(null);
         cachedAlertOptionsRef.current = null;
+      } else if (cachedAlertOptionsRef.current?.alertId !== list[0].id || cachedAlertOptionsRef.current?.opsVersion !== opsVersion) {
+        // Do NOT run the expensive 20s+ route planner passively on page mount;
+        // reset stale options so user can load them explicitly on click.
+        setInlineOptions([]);
+        setSelectedOptionKey(null);
       }
     } catch {
       // Keep previous list on transient error
     }
   }, [isAuthenticated, opsVersion]);
+
+  const loadTopAlertOptions = useCallback(async () => {
+    const topAlertId = openAlerts[0]?.id;
+    if (!topAlertId) return;
+    setInlineOptionsLoading(true);
+    setInlineNotice(null);
+    try {
+      const optRes = await getAlertOptions(topAlertId);
+      const opts = optRes?.options ?? [];
+      setInlineOptions(opts);
+      const rec = opts.find((o) => o.recommended) ?? opts[0];
+      if (rec) setSelectedOptionKey(rec.option_key);
+      cachedAlertOptionsRef.current = { opsVersion, alertId: topAlertId };
+    } catch (err) {
+      setInlineOptions([]);
+      setInlineNotice(err instanceof Error ? err.message : 'Unable to compute reroute options');
+    } finally {
+      setInlineOptionsLoading(false);
+    }
+  }, [openAlerts, opsVersion]);
 
   useEffect(() => {
     const t = setTimeout(() => void loadAlertsSummary(), 0);
@@ -532,7 +545,7 @@ function ControlTower() {
           </div>
 
           <ErrorBoundary name="KpiBand">
-            <KpiBand window="month" refreshKey={opsVersion} />
+            <KpiBand window="month" pollMs={90_000} refreshKey={opsVersion} />
           </ErrorBoundary>
 
           {/* Compact Pending Decision Card */}
@@ -735,6 +748,51 @@ function ControlTower() {
                   </div>
                 )}
               </>
+            ) : topAlert ? (
+              <div
+                className="flex-1 flex flex-col items-center justify-center rounded-[6px] border border-dashed p-4 text-center gap-2"
+                style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-subtle)' }}
+              >
+                <div className="font-ui text-[12px]" style={{ color: 'var(--ink-body)' }}>
+                  Options are computed on demand so the Control Tower loads fast.
+                </div>
+                {inlineNotice && (
+                  <div className="font-ui text-[11.5px]" style={{ color: 'var(--status-crimson)' }}>
+                    {inlineNotice}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
+                  <button
+                    type="button"
+                    disabled={inlineOptionsLoading}
+                    onClick={() => void loadTopAlertOptions()}
+                    className="px-3.5 py-1.5 rounded-[6px] font-ui text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                    style={{
+                      backgroundColor: 'var(--ink-loud)',
+                      color: 'var(--surface-solid)',
+                    }}
+                  >
+                    {inlineOptionsLoading ? 'Computing options…' : 'Load options'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveAlertIdForOptions(topAlert.id)}
+                    className="px-3 py-1.5 rounded-[6px] border font-ui text-[12px] font-medium cursor-pointer hover:bg-[var(--surface-solid)]"
+                    style={{ borderColor: 'var(--border)', color: 'var(--ink-loud)' }}
+                  >
+                    3-way compare
+                  </button>
+                </div>
+              </div>
+            ) : !alertsLoaded ? (
+              <div
+                className="flex-1 flex flex-col items-center justify-center rounded-[6px] border border-dashed p-4 text-center"
+                style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-subtle)' }}
+              >
+                <div className="font-ui text-[12px] animate-pulse" style={{ color: 'var(--ink-muted)' }}>
+                  Checking active alerts…
+                </div>
+              </div>
             ) : (
               <div
                 className="flex-1 flex flex-col items-center justify-center rounded-[6px] border border-dashed p-4 text-center"
