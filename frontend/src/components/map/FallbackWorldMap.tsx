@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ThemeMode } from '@/types/panels';
 import { getTrajectoryHex } from './globeLighting';
+import { isIcdFacility, resolvePortPalette, resolveWarehousePalette } from './hubIcons';
 import { MAJOR_CHOKEPOINTS, MODE_DISPLAY_META } from './mapGeometry';
 import type { TransportModeKey } from './globeMath';
 import { normalizeWorldLandForFill } from './worldLand';
@@ -14,6 +15,8 @@ export interface FallbackRoute {
   label: string;
   disrupted: boolean;
   segments: [number, number][][];
+  completedSegments?: [number, number][][];
+  remainingSegments?: [number, number][][];
 }
 
 export interface FallbackAsset {
@@ -34,7 +37,11 @@ export interface FallbackPort {
   name: string;
   lng: number;
   lat: number;
+  congestion?: number;
+  isActive?: boolean;
   kind: 'port' | 'warehouse';
+  facilityType?: string;
+  typeDescription?: string;
 }
 
 export interface FallbackDisruption {
@@ -63,6 +70,7 @@ interface FallbackWorldMapProps {
   onMouseCoords?: (coords: { lat: number; lng: number }) => void;
   zoomOverride?: { delta: number; ts: number } | null;
   onResetRef?: (fn: () => void) => void;
+  onFlyToRef?: (fn: (lng: number, lat: number, zoom?: number) => void) => void;
 }
 
 const VB_W = 1000;
@@ -119,6 +127,7 @@ export default function FallbackWorldMap({
   onMouseCoords,
   zoomOverride,
   onResetRef,
+  onFlyToRef,
 }: FallbackWorldMapProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [landPaths, setLandPaths] = useState<string[]>([]);
@@ -128,7 +137,7 @@ export default function FallbackWorldMap({
     scale: 1.35,
   });
   const [drag, setDrag] = useState<{ startX: number; startY: number; cx: number; cy: number } | null>(null);
-  const [tip, setTip] = useState<{ x: number; y: number; title: string; sub?: string } | null>(null);
+  const [tip, setTip] = useState<{ x: number; y: number; maxX?: number; title: string; sub?: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -172,6 +181,15 @@ export default function FallbackWorldMap({
   }, [onResetRef]);
 
   useEffect(() => {
+    if (!onFlyToRef) return;
+    onFlyToRef((lng, lat, zoom) => {
+      const [cx, cy] = project(lng, lat);
+      const scale = zoom ? Math.max(1, Math.min(8, zoom * 0.72)) : 2.6;
+      setView({ cx, cy, scale });
+    });
+  }, [onFlyToRef]);
+
+  useEffect(() => {
     if (!flyToLocation) return;
     const [cx, cy] = project(flyToLocation.lng, flyToLocation.lat);
     const scale = flyToLocation.zoom ? Math.max(1, Math.min(8, flyToLocation.zoom * 0.72)) : 2.6;
@@ -207,7 +225,14 @@ export default function FallbackWorldMap({
   const gridStroke = night ? 'rgba(120,160,220,0.09)' : 'rgba(40,65,95,0.08)';
   const labelFill = night ? '#D6E3FA' : '#1E2A38';
   const labelHalo = night ? '#0B142C' : '#F6F4EC';
-  const iconSize = Math.max(9, 20 / Math.sqrt(view.scale));
+  const routeCasing = night ? 'rgba(8,14,28,0.82)' : 'rgba(255,253,248,0.88)';
+  // Scale in inverse view.scale so screen-pixel sizes stay proportional across zooms
+  // (slightly tuned down to account for preserveAspectRatio="xMidYMid slice" scaling).
+  const inv = 1 / view.scale;
+  const zoomT = Math.max(0, Math.min(1, (view.scale - 1) / 7));
+  const iconSize = (14 + zoomT * 10.5) * inv;
+  const hubSize = (8.5 + zoomT * 4.2) * inv;
+  const chokeSize = (7.2 + zoomT * 2.2) * inv;
 
   const graticules = useMemo(() => {
     const out: string[] = [];
@@ -273,7 +298,7 @@ export default function FallbackWorldMap({
       >
         {/* Subtle graticules */}
         {graticules.map((d, i) => (
-          <path key={i} d={d} stroke={gridStroke} strokeWidth={0.5 / Math.sqrt(view.scale)} fill="none" />
+          <path key={i} d={d} stroke={gridStroke} strokeWidth={0.6 * inv} fill="none" />
         ))}
 
         {/* World landmasses */}
@@ -284,68 +309,192 @@ export default function FallbackWorldMap({
               d={d}
               fill={landFill}
               stroke={landStroke}
-              strokeWidth={0.55 / Math.sqrt(view.scale)}
+              strokeWidth={0.7 * inv}
             />
           ))}
         </g>
 
-        {/* Freight routes */}
+        {/* Freight routes (mode-distinct cartography mirroring GlobeMap) */}
         <g>
           {routes.map((r) => {
             const selected = Boolean(selectedShipmentId && r.shipmentId === selectedShipmentId);
             const color = getTrajectoryHex(r.mode, theme, r.disrupted);
-            return r.segments.map((seg, idx) => {
-              const d = lineToPath(seg);
-              if (!d) return null;
-              return (
-                <path
-                  key={`${r.id}-${idx}`}
-                  data-hit="1"
-                  d={d}
-                  fill="none"
-                  stroke={color}
-                  strokeWidth={(selected ? 2.6 : 1.4) / Math.sqrt(view.scale)}
-                  strokeOpacity={selected ? 0.95 : r.disrupted ? 0.85 : 0.65}
-                  strokeDasharray={r.mode === 'AIR' ? `${3 / Math.sqrt(view.scale)} ${3 / Math.sqrt(view.scale)}` : undefined}
-                  className="cursor-pointer"
-                  onClick={() => onSelectShipment?.(r.shipmentId, r.label, r.mode)}
-                  onMouseMove={(e) => {
-                    const rect = svgRef.current?.getBoundingClientRect();
-                    if (!rect) return;
-                    setTip({
-                      x: e.clientX - rect.left + 12,
-                      y: e.clientY - rect.top - 10,
-                      title: r.label,
-                      sub: `${MODE_DISPLAY_META[r.mode].label} corridor`,
-                    });
-                  }}
-                />
-              );
-            });
+            const completedSegs = r.completedSegments ?? [];
+            const remainingSegs =
+              r.remainingSegments && r.remainingSegments.length > 0 ? r.remainingSegments : r.segments;
+            const handleRouteMove = (e: React.MouseEvent<SVGPathElement>) => {
+              const rect = svgRef.current?.getBoundingClientRect();
+              if (!rect) return;
+              setTip({
+                x: e.clientX - rect.left + 12,
+                y: e.clientY - rect.top - 10,
+                maxX: rect.width - 230,
+                title: r.label,
+                sub: `${MODE_DISPLAY_META[r.mode].label} corridor${r.disrupted ? ' · Alert' : ''}`,
+              });
+            };
+            const baseW = (selected ? 2.8 : 1.75) * inv;
+            return (
+              <g key={r.id}>
+                {/* Completed trailing leg */}
+                {completedSegs.map((seg, idx) => {
+                  const d = lineToPath(seg);
+                  if (!d) return null;
+                  return (
+                    <path
+                      key={`c-${idx}`}
+                      d={d}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth={(selected ? 2.0 : 1.3) * inv}
+                      strokeOpacity={0.38}
+                      strokeDasharray={`${2.2 * inv} ${2.4 * inv}`}
+                      strokeLinecap="round"
+                    />
+                  );
+                })}
+                {/* Remaining leg with mode-specific styling */}
+                {remainingSegs.map((seg, idx) => {
+                  const d = lineToPath(seg);
+                  if (!d) return null;
+                  return (
+                    <g key={`r-${idx}`}>
+                      {/* Disrupted alert halo or selected halo */}
+                      {r.disrupted && !selected && (
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={night ? '#E54D62' : '#B63245'}
+                          strokeWidth={5.2 * inv}
+                          strokeOpacity={night ? 0.28 : 0.16}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      )}
+                      {selected && (
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={color}
+                          strokeWidth={6.5 * inv}
+                          strokeOpacity={night ? 0.28 : 0.2}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      )}
+                      {r.mode === 'SEA' && (
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={color}
+                          strokeWidth={(selected ? 6.2 : 4.4) * inv}
+                          strokeOpacity={night ? 0.16 : 0.13}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      )}
+                      {(r.mode === 'ROAD' || r.mode === 'RAIL') && (
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={routeCasing}
+                          strokeWidth={(selected ? 4.8 : 3.2) * inv}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      )}
+                      {/* Primary mode line */}
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke={color}
+                        strokeWidth={r.mode === 'AIR' ? baseW * 0.85 : baseW}
+                        strokeOpacity={selected ? 1 : r.disrupted ? 0.94 : r.mode === 'AIR' ? 0.84 : 0.88}
+                        strokeDasharray={r.mode === 'AIR' ? `${3.8 * inv} ${2.8 * inv}` : undefined}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      {/* RAIL crosstie ticks */}
+                      {r.mode === 'RAIL' && (
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={color}
+                          strokeWidth={(selected ? 5.6 : 4.4) * inv}
+                          strokeOpacity={0.68}
+                          strokeDasharray={`${1.1 * inv} ${6.2 * inv}`}
+                          strokeLinecap="butt"
+                        />
+                      )}
+                      {/* ROAD subtle dashed centerline when zoomed in */}
+                      {r.mode === 'ROAD' && view.scale >= 2.1 && (
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={night ? 'rgba(235,245,255,0.45)' : 'rgba(255,255,255,0.72)'}
+                          strokeWidth={0.65 * inv}
+                          strokeDasharray={`${3 * inv} ${3 * inv}`}
+                        />
+                      )}
+                      {/* Generous invisible hit target */}
+                      <path
+                        data-hit="1"
+                        d={d}
+                        fill="none"
+                        stroke="transparent"
+                        strokeWidth={11 * inv}
+                        className="cursor-pointer"
+                        onClick={() => onSelectShipment?.(r.shipmentId, r.label, r.mode)}
+                        onMouseMove={handleRouteMove}
+                      />
+                    </g>
+                  );
+                })}
+              </g>
+            );
           })}
         </g>
 
-        {/* Chokepoints */}
+        {/* Chokepoints (diamond navigation beacons; labels reveal at regional zoom to prevent global overlap) */}
         {showChokepoints &&
           MAJOR_CHOKEPOINTS.map((c) => {
             const [x, y] = project(c.lng, c.lat);
+            const h = chokeSize / 2;
             return (
-              <g key={c.id}>
-                <circle
-                  cx={x}
-                  cy={y}
-                  r={2.4 / Math.sqrt(view.scale)}
+              <g
+                key={c.id}
+                data-hit="1"
+                className="cursor-pointer"
+                transform={`translate(${x.toFixed(2)}, ${y.toFixed(2)})`}
+                onMouseMove={(e) => {
+                  const rect = svgRef.current?.getBoundingClientRect();
+                  if (!rect) return;
+                  setTip({
+                    x: e.clientX - rect.left + 12,
+                    y: e.clientY - rect.top - 10,
+                    maxX: rect.width - 230,
+                    title: c.name,
+                    sub: c.region,
+                  });
+                }}
+              >
+                <polygon
+                  points={`0,${-h} ${h},0 0,${h} ${-h},0`}
                   fill={night ? '#D4A032' : '#A7531B'}
-                  fillOpacity={0.85}
+                  stroke={night ? '#0B142C' : '#FFFFFF'}
+                  strokeWidth={1.1 * inv}
+                  strokeLinejoin="round"
                 />
-                {showLabels && (
+                <circle r={h * 0.28} fill={night ? '#0B142C' : '#FFFFFF'} />
+                {showLabels && view.scale >= 2.2 && (
                   <text
-                    x={x + 4 / Math.sqrt(view.scale)}
-                    y={y + 2 / Math.sqrt(view.scale)}
-                    fontSize={6.5 / Math.sqrt(view.scale)}
-                    fill={labelFill}
+                    x={c.id === 'dover' ? -(h + 3 * inv) : h + 3 * inv}
+                    y={2.5 * inv}
+                    textAnchor={c.id === 'dover' ? 'end' : 'start'}
+                    fontSize={7.8 * inv}
+                    fill={night ? '#E8C675' : '#7C3E12'}
                     stroke={labelHalo}
-                    strokeWidth={1.6 / Math.sqrt(view.scale)}
+                    strokeWidth={2 * inv}
                     paintOrder="stroke"
                     className="pointer-events-none select-none font-ui"
                   >
@@ -356,32 +505,114 @@ export default function FallbackWorldMap({
             );
           })}
 
-        {/* Ports & warehouses */}
+        {/* Ports (anchor badge) & warehouses/ICDs (pitched-roof depot badge) */}
         {showPorts &&
           ports.map((p) => {
             const [x, y] = project(p.lng, p.lat);
+            const isWh = p.kind === 'warehouse';
+            const hs = isWh ? hubSize * 0.94 : hubSize;
+            const u = hs / 24;
+            const status =
+              (p.congestion ?? 0) >= 1.4 ? 'congested' : p.isActive ? 'active' : 'normal';
+            const whVariant = isIcdFacility(p.facilityType) ? 'icd' : 'depot';
+            const pal = isWh
+              ? resolveWarehousePalette(theme, whVariant)
+              : resolvePortPalette(theme, status);
             return (
-              <g key={p.id}>
-                <circle
-                  cx={x}
-                  cy={y}
-                  r={2.2 / Math.sqrt(view.scale)}
-                  fill={p.kind === 'warehouse' ? (night ? '#9BB2D1' : '#52606D') : night ? '#509CFF' : '#2E6B9E'}
-                  stroke={night ? '#0B142C' : '#FFFFFF'}
-                  strokeWidth={0.7 / Math.sqrt(view.scale)}
-                />
-                {showLabels && p.kind === 'port' && (
+              <g
+                key={p.id}
+                data-hit="1"
+                className="cursor-pointer"
+                transform={`translate(${x.toFixed(2)}, ${y.toFixed(2)})`}
+                onMouseMove={(e) => {
+                  const rect = svgRef.current?.getBoundingClientRect();
+                  if (!rect) return;
+                  setTip({
+                    x: e.clientX - rect.left + 12,
+                    y: e.clientY - rect.top - 10,
+                    maxX: rect.width - 230,
+                    title: p.name,
+                    sub: isWh
+                      ? p.typeDescription || 'Inland warehouse / depot'
+                      : `${p.locode}${(p.congestion ?? 0) > 0 ? ` · Congestion ${(p.congestion ?? 0).toFixed(2)}` : ''}`,
+                  });
+                }}
+              >
+                {isWh ? (
+                  <g transform={`scale(${u.toFixed(4)})`}>
+                    <rect
+                      x={-11}
+                      y={-11}
+                      width={22}
+                      height={22}
+                      rx={5}
+                      fill={pal.bg}
+                      stroke={pal.rim}
+                      strokeWidth={2.2}
+                    />
+                    <path
+                      d="M-6.8 -0.8L0 -6.4l6.8 5.6v6.5a0.9 0.9 0 0 1-0.9 0.9H-5.9a0.9 0.9 0 0 1-0.9-0.9Z"
+                      fill="none"
+                      stroke={pal.glyph}
+                      strokeWidth={1.8}
+                      strokeLinejoin="round"
+                    />
+                    {whVariant === 'icd' ? (
+                      <>
+                        <rect x={-4.1} y={0.2} width={3.2} height={4.4} rx={0.5} fill={pal.glyph} />
+                        <rect x={0.9} y={0.2} width={3.2} height={4.4} rx={0.5} fill={pal.glyph} />
+                        <line x1={-5.2} y1={6.2} x2={5.2} y2={6.2} stroke={pal.glyph} strokeWidth={1.6} strokeLinecap="round" />
+                      </>
+                    ) : (
+                      <rect
+                        x={-3.2}
+                        y={0.8}
+                        width={6.4}
+                        height={5.2}
+                        rx={0.6}
+                        fill="none"
+                        stroke={pal.glyph}
+                        strokeWidth={1.6}
+                      />
+                    )}
+                  </g>
+                ) : (
+                  <g transform={`scale(${u.toFixed(4)})`}>
+                    {status === 'congested' && (
+                      <circle
+                        r={13.5}
+                        fill={pal.rim}
+                        fillOpacity={0.18}
+                        stroke={pal.rim}
+                        strokeWidth={1.1}
+                        strokeOpacity={0.65}
+                      />
+                    )}
+                    <circle r={11} fill={pal.bg} stroke={pal.rim} strokeWidth={2.2} />
+                    <circle cx={0} cy={-5.4} r={1.8} fill="none" stroke={pal.glyph} strokeWidth={1.7} />
+                    <line x1={0} y1={-3.6} x2={0} y2={6.2} stroke={pal.glyph} strokeWidth={1.9} strokeLinecap="round" />
+                    <line x1={-3.6} y1={-1.5} x2={3.6} y2={-1.5} stroke={pal.glyph} strokeWidth={1.7} strokeLinecap="round" />
+                    <path
+                      d="M-6 2.2c0 3.3 2.7 4.9 6 4.9s6-1.6 6-4.9"
+                      fill="none"
+                      stroke={pal.glyph}
+                      strokeWidth={1.9}
+                      strokeLinecap="round"
+                    />
+                  </g>
+                )}
+                {showLabels && (isWh ? view.scale >= 2.4 : view.scale >= 1.75) && (
                   <text
-                    x={x}
-                    y={y + 7.5 / Math.sqrt(view.scale)}
+                    x={0}
+                    y={hs * 0.56 + 7 * inv}
                     textAnchor="middle"
-                    fontSize={6 / Math.sqrt(view.scale)}
+                    fontSize={(isWh ? 6.8 : 7.2) * inv}
                     fontWeight={600}
                     fill={labelFill}
                     stroke={labelHalo}
-                    strokeWidth={1.4 / Math.sqrt(view.scale)}
+                    strokeWidth={2 * inv}
                     paintOrder="stroke"
-                    className="pointer-events-none select-none font-mono"
+                    className={`pointer-events-none select-none ${isWh && p.locode.length > 6 ? 'font-ui' : 'font-mono'}`}
                   >
                     {p.locode}
                   </text>
@@ -394,7 +625,7 @@ export default function FallbackWorldMap({
         {showDisruptions &&
           disruptions.map((d) => {
             const [x, y] = project(d.lng, d.lat);
-            const r = 6 / Math.sqrt(view.scale);
+            const r = 10 * inv;
             return (
               <g
                 key={d.id}
@@ -407,6 +638,7 @@ export default function FallbackWorldMap({
                   setTip({
                     x: e.clientX - rect.left + 12,
                     y: e.clientY - rect.top - 10,
+                    maxX: rect.width - 230,
                     title: d.label,
                     sub: `${d.severity} alert`,
                   });
@@ -419,15 +651,15 @@ export default function FallbackWorldMap({
                   fill={night ? '#E54D62' : '#B63245'}
                   fillOpacity={0.22}
                   stroke={night ? '#FF6B7F' : '#B63245'}
-                  strokeWidth={1 / Math.sqrt(view.scale)}
+                  strokeWidth={1.4 * inv}
                 />
                 <circle
                   cx={x}
                   cy={y}
-                  r={2.5 / Math.sqrt(view.scale)}
+                  r={3.8 * inv}
                   fill={night ? '#E54D62' : '#B63245'}
                   stroke="#FFFFFF"
-                  strokeWidth={0.8 / Math.sqrt(view.scale)}
+                  strokeWidth={1.2 * inv}
                 />
               </g>
             );
@@ -438,8 +670,8 @@ export default function FallbackWorldMap({
           {assets.map((a) => {
             const [x, y] = project(a.lng, a.lat);
             const selected = Boolean(selectedShipmentId && a.shipmentId === selectedShipmentId);
-            const size = selected ? iconSize * 1.28 : iconSize;
-            const flip = a.heading > 180 && a.heading < 360 ? -1 : 1;
+            const size = selected ? iconSize * 1.24 : iconSize;
+            const flip = a.heading >= 180 && a.heading < 360 ? -1 : 1;
             return (
               <g
                 key={a.id}
@@ -453,26 +685,34 @@ export default function FallbackWorldMap({
                   setTip({
                     x: e.clientX - rect.left + 12,
                     y: e.clientY - rect.top - 10,
+                    maxX: rect.width - 230,
                     title: a.label,
                     sub: `${MODE_DISPLAY_META[a.mode].label}${a.lane ? ` · ${a.lane}` : ''}${a.disrupted ? ' · Alerted' : ''}`,
                   });
                 }}
               >
-                {(selected || a.disrupted) && (
+                {selected || a.disrupted ? (
                   <circle
-                    r={size * 0.62}
-                    fill="none"
+                    r={size * 0.66}
+                    fill={a.disrupted ? (night ? 'rgba(36,14,22,0.88)' : 'rgba(255,248,248,0.95)') : (night ? 'rgba(13,22,42,0.88)' : 'rgba(255,255,255,0.94)')}
                     stroke={a.disrupted ? (night ? '#E54D62' : '#B63245') : night ? '#509CFF' : '#2E6B9E'}
-                    strokeWidth={1.2 / Math.sqrt(view.scale)}
+                    strokeWidth={1.5 * inv}
+                  />
+                ) : (
+                  <circle
+                    r={size * 0.56}
+                    fill={night ? 'rgba(12,20,38,0.82)' : 'rgba(255,253,248,0.9)'}
+                    stroke={night ? getTrajectoryHex(a.mode, theme, false) : 'rgba(42,56,72,0.24)'}
+                    strokeWidth={1.1 * inv}
                   />
                 )}
                 <g transform={`scale(${flip}, 1)`}>
                   <image
                     href={`/icons/freight/${a.mode.toLowerCase()}.svg`}
-                    x={-size / 2}
-                    y={-size / 2}
-                    width={size}
-                    height={size}
+                    x={-size * 0.44}
+                    y={-size * 0.44}
+                    width={size * 0.88}
+                    height={size * 0.88}
                   />
                 </g>
               </g>
@@ -486,7 +726,7 @@ export default function FallbackWorldMap({
         <div
           className="pointer-events-none absolute z-30 rounded-[6px] border px-2 py-1 text-[11px] font-ui shadow-md max-w-[220px]"
           style={{
-            left: Math.min(tip.x, 600),
+            left: Math.max(8, Math.min(tip.x, tip.maxX ?? 600)),
             top: Math.max(8, tip.y),
             backgroundColor: 'var(--surface-solid)',
             borderColor: 'var(--border)',

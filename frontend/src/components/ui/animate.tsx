@@ -22,6 +22,8 @@ export interface SlidingTabOption<T extends string> {
   value: T;
   label: React.ReactNode;
   ariaLabel?: string;
+  disabled?: boolean;
+  title?: string;
 }
 
 export interface SlidingTabPillProps<T extends string> {
@@ -62,9 +64,16 @@ export function SlidingTabPill<T extends string>({
             role="tab"
             aria-selected={active}
             aria-label={opt.ariaLabel}
-            whileTap={reduced ? undefined : { scale: 0.96 }}
-            onClick={() => onChange(opt.value)}
-            className={`relative ${padClass} font-ui font-medium rounded-[5px] transition-colors cursor-pointer whitespace-nowrap`}
+            aria-disabled={opt.disabled || undefined}
+            disabled={opt.disabled}
+            title={opt.title}
+            whileTap={reduced || opt.disabled ? undefined : { scale: 0.96 }}
+            onClick={() => {
+              if (!opt.disabled) onChange(opt.value);
+            }}
+            className={`relative ${padClass} font-ui font-medium rounded-[5px] transition-colors whitespace-nowrap ${
+              opt.disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+            }`}
             style={{
               color: active ? 'var(--ink-loud)' : 'var(--ink-muted)',
             }}

@@ -40,6 +40,16 @@ import {
   isometricIconId,
   loadAllIsometricMapSprites,
 } from './isometricFreightIcons';
+import {
+  HUB_ICON_IDS,
+  isIcdFacility,
+  loadAllHubMapSprites,
+  portIconId,
+  resolvePortPalette,
+  resolveWarehousePalette,
+  routeArrowIconId,
+  warehouseIconId,
+} from './hubIcons';
 import { computeSolarTerminator, normalizeMode, type TransportModeKey } from './globeMath';
 import {
   buildGreatCircleSegments,
@@ -84,6 +94,7 @@ export interface GlobeMapProps {
   onLayerCountsChange?: (counts: Partial<Record<LayerToggleKey, number>>) => void;
   onMouseCoords?: (coords: { lat: number; lng: number }) => void;
   onViewStateChange?: (vs: { zoom: number; latitude: number }) => void;
+  onWebglFallbackChange?: (active: boolean) => void;
 }
 
 interface ParsedRoute {
@@ -127,6 +138,8 @@ interface PortDatum {
   congestion: number;
   isActive: boolean;
   kind: 'port' | 'warehouse';
+  facilityType?: string;
+  typeDescription?: string;
 }
 
 interface DisruptionDatum {
@@ -170,11 +183,18 @@ const SRC = {
 
 const LYR = {
   terminatorFill: 'nf-terminator-fill',
-  routesCompleted: 'nf-routes-completed-line',
-  routesCasing: 'nf-routes-casing',
-  routesRemaining: 'nf-routes-remaining-line',
-  routesRemainingAir: 'nf-routes-remaining-air-line',
+  routesDisruptedHalo: 'nf-routes-disrupted-halo',
   routesSelectedGlow: 'nf-routes-selected-glow',
+  routesSeaCorridor: 'nf-routes-sea-corridor',
+  routesCasing: 'nf-routes-casing',
+  routesCompleted: 'nf-routes-completed-line',
+  routesRemaining: 'nf-routes-remaining-line',
+  routesRemainingRoad: 'nf-routes-remaining-road-line',
+  routesRoadCenter: 'nf-routes-road-center',
+  routesRemainingRail: 'nf-routes-remaining-rail-line',
+  routesRailTies: 'nf-routes-rail-ties',
+  routesRemainingAir: 'nf-routes-remaining-air-line',
+  routesArrows: 'nf-routes-arrows',
   routesHit: 'nf-routes-hit',
   chokepointsSymbol: 'nf-chokepoints-symbol',
   chokepointsDot: 'nf-chokepoints-dot',
@@ -262,7 +282,10 @@ async function registerFreightImages(
   theme: ThemeMode,
   isCurrent: () => boolean
 ): Promise<void> {
-  const sprites = await loadAllIsometricMapSprites(theme);
+  const [sprites, hubSprites] = await Promise.all([
+    loadAllIsometricMapSprites(theme),
+    loadAllHubMapSprites(theme),
+  ]);
   if (!isCurrent()) return;
   for (const { id, image } of sprites) {
     try {
@@ -272,6 +295,22 @@ async function registerFreightImages(
       // Ignore if map was removed or style swapped mid-decode
     }
   }
+  for (const { id, image, sdf } of hubSprites) {
+    try {
+      if (map.hasImage(id)) map.removeImage(id);
+      map.addImage(id, image, sdf ? { pixelRatio: 2, sdf: true } : { pixelRatio: 2 });
+    } catch {
+      // Ignore if map was removed or style swapped mid-decode
+    }
+  }
+}
+
+function shortWarehouseLabel(name: string, locode: string): string {
+  const cleanLoc = locode.trim().toUpperCase();
+  if (cleanLoc) return cleanLoc;
+  const trimmed = name.trim();
+  if (trimmed.length <= 16) return trimmed;
+  return `${trimmed.slice(0, 14).trim()}…`;
 }
 
 function parseRoutes(
@@ -366,7 +405,8 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
   const night = theme === 'night';
   const labelColor = night ? '#DCE6F7' : '#1E2430';
   const labelHalo = night ? 'rgba(9,15,30,0.92)' : 'rgba(255,253,248,0.92)';
-  const casingColor = night ? 'rgba(7,12,24,0.72)' : 'rgba(255,255,255,0.82)';
+  const casingColor = night ? 'rgba(8,14,28,0.78)' : 'rgba(255,253,248,0.88)';
+  const roadCenterColor = night ? 'rgba(232,244,255,0.44)' : 'rgba(255,255,255,0.78)';
 
   ensureSource(map, SRC.terminator, { type: 'geojson', data: emptyFeatureCollection() });
   ensureSource(map, SRC.routesCompleted, { type: 'geojson', data: emptyFeatureCollection() });
@@ -397,6 +437,24 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
     });
   }
 
+  // Subtle crimson halo behind disrupted corridors (editorial alert emphasis)
+  if (!map.getLayer(LYR.routesDisruptedHalo)) {
+    map.addLayer({
+      id: LYR.routesDisruptedHalo,
+      type: 'line',
+      source: SRC.routesRemaining,
+      filter: ['all', ['==', ['get', 'disrupted'], true], ['!=', ['get', 'selected'], true]],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': night ? '#E54D62' : '#B63245',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 1, 5.5, 6, 8.5, 10, 11],
+        'line-opacity': night ? 0.26 : 0.16,
+        'line-blur': 2.5,
+      },
+    });
+  }
+
+  // Soft outer glow behind the active selected corridor
   if (!map.getLayer(LYR.routesSelectedGlow)) {
     map.addLayer({
       id: LYR.routesSelectedGlow,
@@ -406,18 +464,46 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-width': ['interpolate', ['linear'], ['zoom'], 1, 7, 6, 11, 10, 14],
-        'line-opacity': night ? 0.42 : 0.28,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 1, 8, 6, 12, 10, 15],
+        'line-opacity': night ? 0.36 : 0.22,
         'line-blur': 3,
       },
     });
   }
 
+  // Soft translucent shipping-lane ribbon beneath SEA routes (traffic separation feel)
+  if (!map.getLayer(LYR.routesSeaCorridor)) {
+    map.addLayer({
+      id: LYR.routesSeaCorridor,
+      type: 'line',
+      source: SRC.routesRemaining,
+      filter: ['==', ['get', 'mode'], 'SEA'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          1,
+          ['case', ['==', ['get', 'selected'], true], 7.4, 5.2],
+          6,
+          ['case', ['==', ['get', 'selected'], true], 10.6, 7.6],
+          10,
+          ['case', ['==', ['get', 'selected'], true], 13.5, 9.8],
+        ],
+        'line-opacity': night ? 0.15 : 0.13,
+      },
+    });
+  }
+
+  // Crisp ground-separation casing ONLY for overland ROAD & RAIL corridors
   if (!map.getLayer(LYR.routesCasing)) {
     map.addLayer({
       id: LYR.routesCasing,
       type: 'line',
       source: SRC.routesRemaining,
+      filter: ['in', ['get', 'mode'], ['literal', ['ROAD', 'RAIL']]],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': casingColor,
@@ -426,17 +512,18 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
           ['linear'],
           ['zoom'],
           1,
-          ['case', ['==', ['get', 'selected'], true], 6.4, 3.8],
+          ['case', ['==', ['get', 'selected'], true], 5.6, 3.6],
           6,
-          ['case', ['==', ['get', 'selected'], true], 8.8, 5.6],
+          ['case', ['==', ['get', 'selected'], true], 7.8, 5.4],
           10,
-          ['case', ['==', ['get', 'selected'], true], 11.2, 7.2],
+          ['case', ['==', ['get', 'selected'], true], 9.8, 6.8],
         ],
-        'line-opacity': night ? 0.72 : 0.9,
+        'line-opacity': night ? 0.8 : 0.92,
       },
     });
   }
 
+  // Completed leg wake / history (recessed, delicate dash for clear contrast vs remaining)
   if (!map.getLayer(LYR.routesCompleted)) {
     map.addLayer({
       id: LYR.routesCompleted,
@@ -450,24 +537,25 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
           ['linear'],
           ['zoom'],
           1,
-          ['case', ['==', ['get', 'selected'], true], 3.0, 2.0],
+          ['case', ['==', ['get', 'selected'], true], 2.4, 1.5],
           6,
-          ['case', ['==', ['get', 'selected'], true], 4.2, 2.8],
+          ['case', ['==', ['get', 'selected'], true], 3.4, 2.2],
           10,
-          ['case', ['==', ['get', 'selected'], true], 5.2, 3.4],
+          ['case', ['==', ['get', 'selected'], true], 4.2, 2.8],
         ],
-        'line-opacity': 0.52,
-        'line-dasharray': [2, 2],
+        'line-opacity': night ? 0.4 : 0.36,
+        'line-dasharray': [1.6, 2.4],
       },
     });
   }
 
+  // SEA primary lane
   if (!map.getLayer(LYR.routesRemaining)) {
     map.addLayer({
       id: LYR.routesRemaining,
       type: 'line',
       source: SRC.routesRemaining,
-      filter: ['!=', ['get', 'mode'], 'AIR'],
+      filter: ['==', ['get', 'mode'], 'SEA'],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
@@ -476,17 +564,135 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
           ['linear'],
           ['zoom'],
           1,
-          ['case', ['==', ['get', 'selected'], true], 4.0, 2.5],
+          ['case', ['==', ['get', 'selected'], true], 3.2, 1.9],
           6,
-          ['case', ['==', ['get', 'selected'], true], 5.6, 3.6],
+          ['case', ['==', ['get', 'selected'], true], 4.6, 2.8],
           10,
-          ['case', ['==', ['get', 'selected'], true], 7.0, 4.6],
+          ['case', ['==', ['get', 'selected'], true], 5.8, 3.8],
         ],
-        'line-opacity': 1.0,
+        'line-opacity': [
+          'case',
+          ['==', ['get', 'selected'], true],
+          1.0,
+          ['==', ['get', 'disrupted'], true],
+          0.95,
+          0.84,
+        ],
       },
     });
   }
 
+  // ROAD smooth highway corridor
+  if (!map.getLayer(LYR.routesRemainingRoad)) {
+    map.addLayer({
+      id: LYR.routesRemainingRoad,
+      type: 'line',
+      source: SRC.routesRemaining,
+      filter: ['==', ['get', 'mode'], 'ROAD'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          1,
+          ['case', ['==', ['get', 'selected'], true], 3.4, 2.1],
+          6,
+          ['case', ['==', ['get', 'selected'], true], 5.0, 3.2],
+          10,
+          ['case', ['==', ['get', 'selected'], true], 6.4, 4.2],
+        ],
+        'line-opacity': [
+          'case',
+          ['==', ['get', 'selected'], true],
+          1.0,
+          ['==', ['get', 'disrupted'], true],
+          0.95,
+          0.9,
+        ],
+      },
+    });
+  }
+
+  // ROAD subtle dashed centerline (reveals at regional zoom for authentic highway feel)
+  if (!map.getLayer(LYR.routesRoadCenter)) {
+    map.addLayer({
+      id: LYR.routesRoadCenter,
+      type: 'line',
+      source: SRC.routesRemaining,
+      filter: ['==', ['get', 'mode'], 'ROAD'],
+      minzoom: 3.0,
+      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: {
+        'line-color': roadCenterColor,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 3, 0.7, 8, 1.1],
+        'line-dasharray': [3, 3],
+      },
+    });
+  }
+
+  // RAIL continuous track spine
+  if (!map.getLayer(LYR.routesRemainingRail)) {
+    map.addLayer({
+      id: LYR.routesRemainingRail,
+      type: 'line',
+      source: SRC.routesRemaining,
+      filter: ['==', ['get', 'mode'], 'RAIL'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          1,
+          ['case', ['==', ['get', 'selected'], true], 2.8, 1.8],
+          6,
+          ['case', ['==', ['get', 'selected'], true], 3.8, 2.5],
+          10,
+          ['case', ['==', ['get', 'selected'], true], 4.8, 3.2],
+        ],
+        'line-opacity': [
+          'case',
+          ['==', ['get', 'selected'], true],
+          1.0,
+          ['==', ['get', 'disrupted'], true],
+          0.95,
+          0.88,
+        ],
+      },
+    });
+  }
+
+  // RAIL perpendicular crosstie ticks (classic atlas railroad symbol)
+  if (!map.getLayer(LYR.routesRailTies)) {
+    map.addLayer({
+      id: LYR.routesRailTies,
+      type: 'line',
+      source: SRC.routesRemaining,
+      filter: ['==', ['get', 'mode'], 'RAIL'],
+      layout: { 'line-cap': 'butt', 'line-join': 'miter' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          1,
+          ['case', ['==', ['get', 'selected'], true], 6.4, 4.8],
+          6,
+          ['case', ['==', ['get', 'selected'], true], 8.6, 6.8],
+          10,
+          ['case', ['==', ['get', 'selected'], true], 10.6, 8.6],
+        ],
+        'line-opacity': night ? 0.68 : 0.72,
+        'line-dasharray': [0.28, 1.85],
+      },
+    });
+  }
+
+  // AIR crisp dashed great-circle arc (no heavy solid casing)
   if (!map.getLayer(LYR.routesRemainingAir)) {
     map.addLayer({
       id: LYR.routesRemainingAir,
@@ -501,19 +707,63 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
           ['linear'],
           ['zoom'],
           1,
-          ['case', ['==', ['get', 'selected'], true], 3.4, 2.0],
+          ['case', ['==', ['get', 'selected'], true], 2.8, 1.6],
           6,
-          ['case', ['==', ['get', 'selected'], true], 4.8, 3.0],
+          ['case', ['==', ['get', 'selected'], true], 3.8, 2.2],
           10,
-          ['case', ['==', ['get', 'selected'], true], 6.0, 3.8],
+          ['case', ['==', ['get', 'selected'], true], 4.8, 3.0],
         ],
-        'line-opacity': 0.92,
-        'line-dasharray': [3, 2],
+        'line-opacity': [
+          'case',
+          ['==', ['get', 'selected'], true],
+          0.98,
+          0.84,
+        ],
+        'line-dasharray': [2.6, 2.2],
       },
     });
   }
 
-  // Invisible wider hit target for effortless route clicking
+  // Directional flow chevrons along remaining corridors (origin -> destination)
+  if (!map.getLayer(LYR.routesArrows)) {
+    map.addLayer({
+      id: LYR.routesArrows,
+      type: 'symbol',
+      source: SRC.routesRemaining,
+      minzoom: 1.75,
+      layout: {
+        visibility: 'none',
+        'symbol-placement': 'line',
+        'symbol-spacing': ['interpolate', ['linear'], ['zoom'], 1.75, 115, 6, 130, 10, 160],
+        'icon-image': ['get', 'arrowIconId'],
+        'icon-size': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          1.75,
+          ['case', ['==', ['get', 'selected'], true], 0.44, 0.36],
+          6,
+          ['case', ['==', ['get', 'selected'], true], 0.54, 0.44],
+          10,
+          ['case', ['==', ['get', 'selected'], true], 0.62, 0.52],
+        ],
+        'icon-rotation-alignment': 'map',
+        'icon-keep-upright': false,
+        'icon-allow-overlap': false,
+        'icon-padding': 4,
+      },
+      paint: {
+        'icon-opacity': [
+          'case',
+          ['==', ['get', 'selected'], true],
+          0.98,
+          0.84,
+        ],
+      },
+    });
+  }
+
+  // Invisible wider hit target for effortless route clicking/hovering
   if (!map.getLayer(LYR.routesHit)) {
     map.addLayer({
       id: LYR.routesHit,
@@ -522,23 +772,24 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': 'transparent',
-        'line-width': 12,
+        'line-width': 16,
         'line-opacity': 0,
       },
     });
   }
 
+  // Maritime chokepoints: subtle diamond navigation beacons
   if (!map.getLayer(LYR.chokepointsDot)) {
     map.addLayer({
       id: LYR.chokepointsDot,
-      type: 'circle',
+      type: 'symbol',
       source: SRC.chokepoints,
-      paint: {
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 3.5, 5, 5.2],
-        'circle-color': night ? '#D4A032' : '#A7531B',
-        'circle-opacity': 0.85,
-        'circle-stroke-width': 1.4,
-        'circle-stroke-color': night ? '#091021' : '#FFFFFF',
+      layout: {
+        'icon-image': HUB_ICON_IDS.chokepoint,
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 1, 0.32, 5, 0.44, 9, 0.54],
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': false,
+        'icon-padding': 1,
       },
     });
   }
@@ -548,14 +799,15 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
       id: LYR.chokepointsSymbol,
       type: 'symbol',
       source: SRC.chokepoints,
-      minzoom: 2.2,
+      minzoom: 2.3,
       layout: {
         'text-field': ['get', 'name'],
         'text-font': ['Noto Sans Regular'],
         'text-size': 10,
-        'text-offset': [0, 1.15],
+        'text-offset': [0, 1.05],
         'text-anchor': 'top',
         'text-optional': true,
+        'text-padding': 3,
       },
       paint: {
         'text-color': night ? '#E8C675' : '#7C3E12',
@@ -565,35 +817,32 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
     });
   }
 
+  // Ports (anchor badge) & warehouses/ICDs (pitched-roof depot badge)
+  // Always keep hub icons visible so labels never float orphaned without their icon.
   if (!map.getLayer(LYR.portsDot)) {
     map.addLayer({
       id: LYR.portsDot,
-      type: 'circle',
+      type: 'symbol',
       source: SRC.ports,
-      paint: {
-        'circle-radius': [
+      layout: {
+        'icon-image': ['get', 'iconId'],
+        'icon-size': [
           'interpolate',
           ['linear'],
           ['zoom'],
           1,
-          ['case', ['==', ['get', 'kind'], 'warehouse'], 3.2, 4.0],
+          ['case', ['==', ['get', 'kind'], 'warehouse'], 0.26, 0.3],
           5,
-          ['case', ['==', ['get', 'kind'], 'warehouse'], 4.2, 5.6],
+          ['case', ['==', ['get', 'kind'], 'warehouse'], 0.34, 0.38],
           9,
-          ['case', ['==', ['get', 'kind'], 'warehouse'], 5.4, 7.4],
+          ['case', ['==', ['get', 'kind'], 'warehouse'], 0.46, 0.5],
         ],
-        'circle-color': [
-          'case',
-          ['==', ['get', 'kind'], 'warehouse'],
-          night ? '#8B7FD4' : '#5F509D',
-          ['>=', ['get', 'congestion'], 1.4],
-          night ? '#E54D62' : '#B63245',
-          ['==', ['get', 'isActive'], true],
-          night ? '#509CFF' : '#2E6B9E',
-          night ? '#7C8BA1' : '#69685F',
-        ],
-        'circle-stroke-width': 1.6,
-        'circle-stroke-color': night ? '#0B1224' : '#FFFFFF',
+        'symbol-sort-key': ['get', 'sortKey'],
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': false,
+        'icon-padding': 1,
+        'icon-rotation-alignment': 'viewport',
+        'icon-pitch-alignment': 'viewport',
       },
     });
   }
@@ -603,14 +852,26 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
       id: LYR.portsLabel,
       type: 'symbol',
       source: SRC.ports,
-      minzoom: 2.0,
+      minzoom: 2.4,
       layout: {
-        'text-field': ['coalesce', ['get', 'locode'], ['get', 'name']],
+        'text-field': ['coalesce', ['get', 'displayLabel'], ['get', 'locode'], ['get', 'name']],
         'text-font': ['Noto Sans Bold'],
-        'text-size': ['interpolate', ['linear'], ['zoom'], 2, 9.5, 6, 11],
-        'text-offset': [0, 1.15],
-        'text-anchor': 'top',
+        'text-size': ['interpolate', ['linear'], ['zoom'], 2.4, 9.2, 6, 10.8],
+        'text-variable-anchor': [
+          'top',
+          'right',
+          'left',
+          'bottom',
+          'top-left',
+          'top-right',
+          'bottom-left',
+          'bottom-right',
+        ],
+        'text-radial-offset': ['interpolate', ['linear'], ['zoom'], 2.4, 1.05, 6, 1.15, 9, 1.25],
+        'text-justify': 'auto',
         'text-optional': true,
+        'text-padding': 2,
+        'symbol-sort-key': ['get', 'sortKey'],
       },
       paint: {
         'text-color': labelColor,
@@ -626,10 +887,10 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
       type: 'circle',
       source: SRC.disruptions,
       paint: {
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 13, 6, 18, 10, 22],
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 11, 6, 15, 10, 19],
         'circle-color': night ? '#E54D62' : '#B63245',
         'circle-opacity': 0.22,
-        'circle-stroke-width': 1.6,
+        'circle-stroke-width': 1.4,
         'circle-stroke-color': night ? '#FF6B7F' : '#B63245',
         'circle-stroke-opacity': 0.85,
       },
@@ -642,9 +903,9 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
       type: 'circle',
       source: SRC.disruptions,
       paint: {
-        'circle-radius': 5.2,
+        'circle-radius': 4.6,
         'circle-color': night ? '#E54D62' : '#B63245',
-        'circle-stroke-width': 1.8,
+        'circle-stroke-width': 1.6,
         'circle-stroke-color': '#FFFFFF',
       },
     });
@@ -663,8 +924,8 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
           night ? '#3B1822' : '#FBEAED',
           night ? '#13213F' : '#FFFFFF',
         ],
-        'circle-radius': ['step', ['get', 'point_count'], 15, 6, 18, 15, 22],
-        'circle-stroke-width': 2.4,
+        'circle-radius': ['step', ['get', 'point_count'], 13, 6, 16, 15, 19],
+        'circle-stroke-width': 2.0,
         'circle-stroke-color': [
           'case',
           ['>', ['get', 'alertCount'], 0],
@@ -684,7 +945,7 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
       layout: {
         'text-field': ['get', 'point_count_abbreviated'],
         'text-font': ['Noto Sans Bold'],
-        'text-size': 11,
+        'text-size': 10.5,
         'text-allow-overlap': true,
       },
       paint: {
@@ -698,6 +959,7 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
     });
   }
 
+  // Right-sized isometric freight sprites (logical 64px canvas -> ~18px z1, ~22px z4, ~36px z8)
   if (!map.getLayer(LYR.assetsIcon)) {
     map.addLayer({
       id: LYR.assetsIcon,
@@ -711,16 +973,19 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
           ['linear'],
           ['zoom'],
           1,
-          ['case', ['==', ['get', 'selected'], true], 0.72, 0.56],
+          ['case', ['==', ['get', 'selected'], true], 0.36, 0.28],
           4,
-          ['case', ['==', ['get', 'selected'], true], 0.88, 0.72],
+          ['case', ['==', ['get', 'selected'], true], 0.44, 0.34],
           8,
-          ['case', ['==', ['get', 'selected'], true], 1.05, 0.88],
+          ['case', ['==', ['get', 'selected'], true], 0.66, 0.56],
+          12,
+          ['case', ['==', ['get', 'selected'], true], 0.8, 0.7],
         ],
         'icon-rotation-alignment': 'viewport',
         'icon-pitch-alignment': 'viewport',
         'icon-allow-overlap': true,
-        'icon-ignore-placement': true,
+        'icon-ignore-placement': false,
+        'icon-padding': 0,
       },
     });
   }
@@ -741,6 +1006,7 @@ export default function GlobeMap({
   onLayerCountsChange,
   onMouseCoords,
   onViewStateChange,
+  onWebglFallbackChange,
 }: GlobeMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -748,6 +1014,8 @@ export default function GlobeMap({
   const spritesReadyRef = useRef(false);
   const fallbackUsedRef = useRef(false);
   const currentStyleThemeRef = useRef<ThemeMode>(theme);
+  const appliedProjectionRef = useRef<MapProjection | null>(null);
+  const appliedSkyThemeRef = useRef<ThemeMode | null>(null);
   const projectionRef = useRef<MapProjection>(projection);
   const themeRef = useRef<ThemeMode>(theme);
   const reducedMotion = useReducedMotionPref();
@@ -756,6 +1024,7 @@ export default function GlobeMap({
   const [webglError, setWebglError] = useState<string | null>(null);
   const [fallbackZoomOverride, setFallbackZoomOverride] = useState<{ delta: number; ts: number } | null>(null);
   const fallbackResetRef = useRef<(() => void) | null>(null);
+  const fallbackFlyToRef = useRef<((lng: number, lat: number, zoom?: number) => void) | null>(null);
   const [legendExpanded, setLegendExpanded] = useState(true);
   const [routesFc, setRoutesFc] = useState<RouteFeatureCollection | null>(null);
   const [portsFc, setPortsFc] = useState<PortFeatureCollection | null>(null);
@@ -796,6 +1065,9 @@ export default function GlobeMap({
   useEffect(() => {
     activeLayersRef.current = activeLayers;
   }, [activeLayers]);
+  useEffect(() => {
+    onWebglFallbackChange?.(Boolean(webglError));
+  }, [webglError, onWebglFallbackChange]);
 
   const handlePositionsUpdate = useCallback((next: Record<string, PositionReport>) => {
     latestSseMapRef.current = next;
@@ -1042,20 +1314,28 @@ export default function GlobeMap({
         });
       }
     }
-    if (warehousesFc?.features && !activePortsOnly) {
+    // Always show real ROAD/RAIL warehouses/ICDs regardless of active_ports_only
+    // (active_ports_only filters maritime ports to active corridor endpoints/congested hubs).
+    if (warehousesFc?.features) {
       for (const f of warehousesFc.features) {
         const coords = f.geometry?.coordinates;
         if (!Array.isArray(coords) || coords.length < 2) continue;
-        const p = f.properties;
+        const p = (f.properties ?? {}) as unknown as Record<string, unknown>;
+        const whName = String(p.name ?? 'Warehouse');
+        const whLocode = String(p.locode ?? '');
+        const facilityType = String(p.facility_type ?? 'DISTRIBUTION_CENTER');
+        const typeDescription = String(p.type_description ?? 'Regional Freight Hub & Cross-Dock');
         items.push({
-          id: p.warehouse_id || `wh-${items.length}`,
-          locode: p.warehouse_id || 'WH',
-          name: p.name || 'Warehouse',
+          id: String(p.warehouse_id || `wh-${items.length}`),
+          locode: shortWarehouseLabel(whName, whLocode),
+          name: whName,
           lng: coords[0],
           lat: coords[1],
           congestion: 0,
-          isActive: false,
+          isActive: true,
           kind: 'warehouse',
+          facilityType,
+          typeDescription,
         });
       }
     }
@@ -1119,13 +1399,13 @@ export default function GlobeMap({
     onLayerCountsChange?.({
       maritime: allAssets.filter((a) => a.mode === 'SEA').length,
       routes: allRoutes.filter((r) => r.mode !== 'AIR').length,
-      ports: portsFc?.features?.length ?? 0,
+      ports: (portsFc?.features?.length ?? 0) + (warehousesFc?.features?.length ?? 0),
       active_ports_only: portData.filter((p) => p.kind === 'port' && p.isActive).length,
       disruptions: disruptionNodes.length,
       flights: allRoutes.filter((r) => r.mode === 'AIR').length,
       weather: 0,
     });
-  }, [allAssets, allRoutes, portsFc, portData, disruptionNodes.length, onLayerCountsChange]);
+  }, [allAssets, allRoutes, portsFc, warehousesFc, portData, disruptionNodes.length, onLayerCountsChange]);
 
   // Build GeoJSON collections for MapLibre sources
   const routeCollections = useMemo(() => {
@@ -1150,6 +1430,7 @@ export default function GlobeMap({
         disrupted: r.disrupted,
         selected,
         color,
+        arrowIconId: routeArrowIconId(r.mode, r.disrupted),
         provenance: r.provenance,
       };
 
@@ -1225,22 +1506,61 @@ export default function GlobeMap({
     [visibleAssets, selectedShipmentId]
   );
 
+  const fallbackRoutes = useMemo(() => {
+    const assetSplitByShipment = new Map<string, LiveAssetDatum>();
+    for (const a of visibleAssets) {
+      if (a.shipmentId && !assetSplitByShipment.has(a.shipmentId)) {
+        assetSplitByShipment.set(a.shipmentId, a);
+      }
+    }
+    return visibleRoutes.map((r) => {
+      const live = r.shipmentId ? assetSplitByShipment.get(r.shipmentId) : undefined;
+      return {
+        ...r,
+        completedSegments: live?.completedSegments,
+        remainingSegments:
+          live && live.remainingSegments.length > 0 ? live.remainingSegments : r.segments,
+      };
+    });
+  }, [visibleRoutes, visibleAssets]);
+
   const portsGeoJson = useMemo<GeoJSON.FeatureCollection>(
     () => ({
       type: 'FeatureCollection',
       features: activeLayers.ports
-        ? portData.map((p) => ({
-            type: 'Feature',
-            properties: {
-              id: p.id,
-              locode: p.locode,
-              name: p.name,
-              congestion: p.congestion,
-              isActive: p.isActive,
-              kind: p.kind,
-            },
-            geometry: { type: 'Point', coordinates: [p.lng, p.lat] },
-          }))
+        ? portData.map((p) => {
+            const isWh = p.kind === 'warehouse';
+            const status =
+              p.congestion >= 1.4 ? 'congested' : p.isActive ? 'active' : 'normal';
+            const iconId = isWh
+              ? warehouseIconId(p.facilityType)
+              : portIconId(status);
+            // Lower sortKey wins collision priority: congested ports -> active ports -> warehouses -> monitored ports
+            const sortKey = isWh
+              ? 3
+              : status === 'congested'
+                ? 1
+                : status === 'active'
+                  ? 2
+                  : 4;
+            return {
+              type: 'Feature',
+              properties: {
+                id: p.id,
+                locode: p.locode,
+                displayLabel: p.locode || p.name,
+                name: p.name,
+                congestion: p.congestion,
+                isActive: p.isActive,
+                kind: p.kind,
+                facilityType: p.facilityType ?? '',
+                typeDescription: p.typeDescription ?? '',
+                iconId,
+                sortKey,
+              },
+              geometry: { type: 'Point', coordinates: [p.lng, p.lat] },
+            };
+          })
         : [],
     }),
     [activeLayers.ports, portData]
@@ -1316,11 +1636,9 @@ export default function GlobeMap({
     assetsGeoJson,
   ]);
 
-  // Fit bounds helper for visible routes/assets
+  // Fit bounds helper for visible routes/assets (works in both WebGL2 and SVG fallback)
   const fitVisibleBounds = useCallback(
     (routes = visibleRoutes, assets = visibleAssets, mode: TransportModeFilter = modeFilter) => {
-      const map = mapRef.current;
-      if (!map) return;
       const pts: [number, number][] = [];
       for (const a of assets) pts.push([a.lng, a.lat]);
       for (const r of routes) {
@@ -1332,6 +1650,20 @@ export default function GlobeMap({
         }
       }
       const bounds = computeGeoBounds(pts, 3.0);
+      const map = mapRef.current;
+      if (!map) {
+        if (!bounds) {
+          fallbackFlyToRef.current?.(GLOBAL_CAMERA.center[0], GLOBAL_CAMERA.center[1], GLOBAL_CAMERA.zoom);
+        } else {
+          const [[w, s], [e, n]] = bounds;
+          const centerLng = (w + e) / 2;
+          const centerLat = (s + n) / 2;
+          const span = Math.max(e - w, (n - s) * 1.8, 12);
+          const approxZoom = Math.max(1.35, Math.min(7.5, Math.log2(320 / span) + 1.1));
+          fallbackFlyToRef.current?.(centerLng, centerLat, approxZoom);
+        }
+        return;
+      }
       if (!bounds) {
         map.flyTo({
           center: GLOBAL_CAMERA.center,
@@ -1382,13 +1714,23 @@ export default function GlobeMap({
       spritesReadyRef.current = false;
       const myToken = ++styleLoadToken;
       const activeTheme = themeRef.current;
+      const activeProj = projectionRef.current;
       try {
-        map.setProjection({ type: projectionRef.current === 'globe' ? 'globe' : 'mercator' });
+        if (activeProj === 'mercator') {
+          map.jumpTo({ pitch: GLOBAL_CAMERA.flatPitch, bearing: 0 });
+          map.setMaxPitch(0);
+        }
+        map.setProjection({ type: activeProj === 'globe' ? 'globe' : 'mercator' });
+        if (activeProj === 'globe') {
+          map.setMaxPitch(60);
+        }
+        appliedProjectionRef.current = activeProj;
       } catch {
         // Ignore if style lacks projection support
       }
       try {
-        map.setSky(buildSkyConfig(activeTheme, projectionRef.current));
+        map.setSky(buildSkyConfig(activeTheme, activeProj));
+        appliedSkyThemeRef.current = activeTheme;
       } catch {
         // Ignore sky errors on legacy styles
       }
@@ -1399,8 +1741,6 @@ export default function GlobeMap({
       setSourceData(map, SRC.terminator, d.terminator);
       setSourceData(map, SRC.routesCompleted, d.completed);
       setSourceData(map, SRC.routesRemaining, d.remaining);
-      setSourceData(map, SRC.chokepoints, d.chokepoints);
-      setSourceData(map, SRC.ports, d.ports);
       setSourceData(map, SRC.disruptions, d.disruptions);
 
       const showLabels = activeLayersRef.current.labels !== false;
@@ -1417,7 +1757,13 @@ export default function GlobeMap({
       ).then(() => {
         if (myToken === styleLoadToken && mapRef.current === map) {
           spritesReadyRef.current = true;
-          setSourceData(map, SRC.assets, latestDataRef.current.assets);
+          const latest = latestDataRef.current;
+          if (map.getLayer(LYR.routesArrows)) {
+            map.setLayoutProperty(LYR.routesArrows, 'visibility', 'visible');
+          }
+          setSourceData(map, SRC.chokepoints, latest.chokepoints);
+          setSourceData(map, SRC.ports, latest.ports);
+          setSourceData(map, SRC.assets, latest.assets);
           setStyleVersion((v) => v + 1);
         }
       });
@@ -1512,13 +1858,26 @@ export default function GlobeMap({
           accent: themeRef.current === 'night' ? '#E54D62' : '#B63245',
         });
       } else if (layerId === LYR.portsDot) {
+        const isWh = p.kind === 'warehouse';
         const cong = Number(p.congestion ?? 0);
+        const typeDesc = String(p.typeDescription ?? '').trim();
+        const whStatus = isIcdFacility(String(p.facilityType ?? '')) ? 'icd' : 'depot';
+        const portStatus = cong >= 1.4 ? 'congested' : p.isActive ? 'active' : 'normal';
         setHoverTip({
           x: e.point.x,
           y: e.point.y,
-          title: String(p.name ?? p.locode ?? 'Port'),
-          lane: p.kind === 'warehouse' ? 'Inland warehouse / depot' : String(p.locode ?? ''),
-          meta: cong > 0 ? `Congestion index ${cong.toFixed(2)}` : undefined,
+          title: String(p.name ?? p.locode ?? (isWh ? 'Warehouse' : 'Port')),
+          lane: isWh ? typeDesc || 'Inland warehouse / depot' : String(p.locode ?? ''),
+          meta: isWh
+            ? String(p.locode ?? '') || 'Operational'
+            : cong > 0
+              ? `Congestion index ${cong.toFixed(2)}`
+              : p.isActive
+                ? 'Active corridor hub'
+                : 'Monitored port',
+          accent: isWh
+            ? resolveWarehousePalette(themeRef.current, whStatus).accent
+            : resolvePortPalette(themeRef.current, portStatus).accent,
         });
       } else if (layerId === LYR.chokepointsDot) {
         setHoverTip({
@@ -1589,16 +1948,31 @@ export default function GlobeMap({
       }
 
       if (layerId === LYR.portsDot) {
+        const isWh = p.kind === 'warehouse';
         const cong = Number(p.congestion ?? 0);
+        const typeDesc = String(p.typeDescription ?? '').trim();
+        const whStatus = isIcdFacility(String(p.facilityType ?? '')) ? 'icd' : 'depot';
+        const portStatus = cong >= 1.4 ? 'congested' : p.isActive ? 'active' : 'normal';
         setSelectedInfo({
-          kind: p.kind === 'warehouse' ? 'Warehouse' : 'Port Hub',
-          title: String(p.name ?? p.locode ?? 'Port'),
-          subtitle: String(p.locode ?? ''),
-          accent: themeRef.current === 'night' ? '#509CFF' : '#2E6B9E',
-          details: [
-            ...(cong > 0 ? [{ label: 'Congestion', value: `${cong.toFixed(2)}× baseline` }] : []),
-            { label: 'Status', value: p.isActive ? 'Active corridor hub' : 'Monitored' },
-          ],
+          kind: isWh
+            ? whStatus === 'icd'
+              ? 'Intermodal Rail Depot'
+              : 'Warehouse / Hub'
+            : 'Port Hub',
+          title: String(p.name ?? p.locode ?? (isWh ? 'Warehouse' : 'Port')),
+          subtitle: isWh ? typeDesc || String(p.locode ?? '') : String(p.locode ?? ''),
+          accent: isWh
+            ? resolveWarehousePalette(themeRef.current, whStatus).accent
+            : resolvePortPalette(themeRef.current, portStatus).accent,
+          details: isWh
+            ? [
+                ...(p.locode ? [{ label: 'Code', value: String(p.locode) }] : []),
+                { label: 'Status', value: 'Operational' },
+              ]
+            : [
+                ...(cong > 0 ? [{ label: 'Congestion', value: `${cong.toFixed(2)}× baseline` }] : []),
+                { label: 'Status', value: p.isActive ? 'Active corridor hub' : 'Monitored' },
+              ],
         });
         return;
       }
@@ -1634,24 +2008,57 @@ export default function GlobeMap({
     fallbackUsedRef.current = false;
     styleReadyRef.current = false;
     spritesReadyRef.current = false;
+    appliedProjectionRef.current = null;
+    appliedSkyThemeRef.current = null;
     map.setStyle(MAP_STYLE_URLS[theme]);
   }, [theme]);
 
-  // Instant, zero-flicker 3D Globe ↔ 2D Flat Mercator toggle
+  // Crisp, deterministic 3D Globe ↔ 2D Flat Mercator toggle (no duplicate reloads on styleVersion ticks)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReadyRef.current) return;
+    if (appliedProjectionRef.current === projection && appliedSkyThemeRef.current === theme) {
+      return;
+    }
     try {
+      map.stop();
+      if (projection === 'mercator') {
+        map.jumpTo({ pitch: GLOBAL_CAMERA.flatPitch, bearing: 0 });
+        map.setMaxPitch(0);
+      }
       map.setProjection({ type: projection === 'globe' ? 'globe' : 'mercator' });
       map.setSky(buildSkyConfig(theme, projection));
-      map.easeTo({
-        pitch: projection === 'globe' ? GLOBAL_CAMERA.globePitch : GLOBAL_CAMERA.flatPitch,
-        duration: reducedMotion ? 0 : 420,
-      });
+      if (projection === 'globe') {
+        map.setMaxPitch(60);
+        map.easeTo({
+          pitch: GLOBAL_CAMERA.globePitch,
+          duration: reducedMotion ? 0 : 380,
+        });
+      }
+      appliedProjectionRef.current = projection;
+      appliedSkyThemeRef.current = theme;
     } catch {
       // Defensive guard if style isn't ready
     }
-  }, [projection, theme, styleVersion, reducedMotion]);
+  }, [projection, theme, reducedMotion]);
+
+  // Subtle breathing opacity pulse on active disruption rings (respects prefers-reduced-motion)
+  useEffect(() => {
+    if (reducedMotion || !activeLayers.disruptions || disruptionNodes.length === 0) return;
+    let phase = 0;
+    const iv = setInterval(() => {
+      const map = mapRef.current;
+      if (!map || !styleReadyRef.current || !map.getLayer(LYR.disruptionsOuter)) return;
+      phase += 0.28;
+      const op = 0.16 + (Math.sin(phase) * 0.5 + 0.5) * 0.14;
+      try {
+        map.setPaintProperty(LYR.disruptionsOuter, 'circle-opacity', op);
+      } catch {
+        // Ignore transient style swaps
+      }
+    }, 140);
+    return () => clearInterval(iv);
+  }, [reducedMotion, activeLayers.disruptions, disruptionNodes.length, styleVersion]);
 
   // Push live GeoJSON data into MapLibre sources whenever state or style updates
   useEffect(() => {
@@ -1661,10 +2068,13 @@ export default function GlobeMap({
     setSourceData(map, SRC.terminator, terminatorGeoJson);
     setSourceData(map, SRC.routesCompleted, routeCollections.completed);
     setSourceData(map, SRC.routesRemaining, routeCollections.remaining);
-    setSourceData(map, SRC.chokepoints, chokepointsGeoJson);
-    setSourceData(map, SRC.ports, portsGeoJson);
     setSourceData(map, SRC.disruptions, disruptionsGeoJson);
     if (spritesReadyRef.current) {
+      if (map.getLayer(LYR.routesArrows)) {
+        map.setLayoutProperty(LYR.routesArrows, 'visibility', 'visible');
+      }
+      setSourceData(map, SRC.chokepoints, chokepointsGeoJson);
+      setSourceData(map, SRC.ports, portsGeoJson);
       setSourceData(map, SRC.assets, assetsGeoJson);
     }
     syncBasemapSymbolVisibility(map, activeLayers.labels !== false);
@@ -1764,7 +2174,7 @@ export default function GlobeMap({
       {webglError ? (
         <FallbackWorldMap
           theme={theme}
-          routes={visibleRoutes}
+          routes={fallbackRoutes}
           assets={visibleAssets}
           ports={portData}
           disruptions={disruptionNodes}
@@ -1778,6 +2188,9 @@ export default function GlobeMap({
           zoomOverride={fallbackZoomOverride}
           onResetRef={(fn) => {
             fallbackResetRef.current = fn;
+          }}
+          onFlyToRef={(fn) => {
+            fallbackFlyToRef.current = fn;
           }}
           onMouseCoords={onMouseCoords}
           onSelectShipment={(shipmentId, label, mode) => {
@@ -1795,195 +2208,218 @@ export default function GlobeMap({
         <div ref={containerRef} className="w-full h-full" aria-label="Control Tower Freight Map" />
       )}
 
-      {/* Top-Right Operational Legend (Clickable Modes + Live Counts + Status Key) */}
-      <aside
-        aria-label="Map legend"
-        className="absolute top-3 right-3 z-20 rounded-[8px] border backdrop-blur-md transition-all w-[166px]"
-        style={{
-          backgroundColor: 'var(--surface-glass)',
-          borderColor: 'var(--border)',
-          boxShadow: 'var(--shadow-editorial)',
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => setLegendExpanded((v) => !v)}
-          className="w-full flex items-center justify-between px-2.5 py-1.5 font-ui text-[11px] font-semibold cursor-pointer"
-          style={{ color: 'var(--ink-loud)' }}
+      {/* Right-Edge Overlay Column: Legend + Zoom/Fit Controls (never overlap at any height) */}
+      <div className="absolute top-3 bottom-[54px] right-3 z-20 flex flex-col items-end justify-between gap-1.5 pointer-events-none">
+        {/* Top-Right Operational Legend (Clickable Modes + Live Counts + Status Key) */}
+        <aside
+          aria-label="Map legend"
+          className="pointer-events-auto flex flex-col min-h-0 max-h-full overflow-hidden rounded-[8px] border backdrop-blur-md transition-all w-[166px]"
+          style={{
+            backgroundColor: 'var(--surface-glass)',
+            borderColor: 'var(--border)',
+            boxShadow: 'var(--shadow-editorial)',
+          }}
         >
-          <span>Legend</span>
-          {legendExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-        </button>
-
-        {legendExpanded && (
-          <div
-            className="px-2 pb-2 pt-1 border-t flex flex-col gap-1"
-            style={{ borderColor: 'var(--border)' }}
+          <button
+            type="button"
+            onClick={() => setLegendExpanded((v) => !v)}
+            className="shrink-0 w-full flex items-center justify-between px-2.5 py-1 font-ui text-[11px] font-semibold leading-4 cursor-pointer"
+            style={{ color: 'var(--ink-loud)' }}
           >
-            {ALL_MODES.map((m) => {
-              const color = getTrajectoryHex(m, theme, false);
-              const isSelected = modeFilter === m;
-              const isLayerHidden = m === 'AIR' && !activeLayers.flights && modeFilter === 'ALL';
-              const info = modeCounts[m];
-              return (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => onModeFilterChange?.(isSelected ? 'ALL' : m)}
-                  aria-pressed={isSelected}
-                  title={isLayerHidden ? 'Air layer hidden in All view — click to focus Air routes' : `Filter ${MODE_DISPLAY_META[m].label} freight`}
-                  className={`w-full flex items-center justify-between gap-1.5 px-1.5 py-1 rounded-[5px] text-left transition-colors cursor-pointer hover:bg-[var(--bg-subtle)] ${isLayerHidden ? 'opacity-55' : ''}`}
-                  style={{
-                    backgroundColor: isSelected
-                      ? `color-mix(in srgb, ${color} 14%, transparent)`
-                      : 'transparent',
-                  }}
-                >
-                  <span className="inline-flex items-center gap-1.5 min-w-0">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={`/icons/freight/${m.toLowerCase()}.svg`}
-                      alt=""
-                      width={20}
-                      height={20}
-                      className="w-5 h-5 shrink-0 object-contain"
-                    />
-                    <span
-                      className="font-ui text-[11px] font-medium truncate"
-                      style={{ color: isSelected ? 'var(--ink-loud)' : 'var(--ink-body)' }}
-                    >
-                      {MODE_DISPLAY_META[m].label}
-                      {isLayerHidden ? ' (off)' : ''}
-                    </span>
-                  </span>
-                  <span className="inline-flex items-center gap-1 font-mono text-[10px] tabular-nums shrink-0">
-                    {info.alerts > 0 && (
-                      <span
-                        className="w-1.5 h-1.5 rounded-full"
-                        style={{ backgroundColor: crimsonHex }}
-                        title={`${info.alerts} alerted`}
-                      />
-                    )}
-                    <span style={{ color: 'var(--ink-muted)' }}>{info.total}</span>
-                  </span>
-                </button>
-              );
-            })}
+            <span>Legend</span>
+            {legendExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
 
+          {legendExpanded && (
             <div
-              className="mt-1 pt-1.5 border-t flex flex-col gap-1 px-1.5 font-ui text-[10px]"
-              style={{ borderColor: 'var(--border)', color: 'var(--ink-muted)' }}
-            >
-              <div className="flex items-center gap-1.5">
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: night ? '#2BA88A' : '#0F6B5B' }}
-                />
-                <span>On-time / nominal</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: crimsonHex }}
-                />
-                <span>Delayed / alert</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="inline-flex items-center w-4 shrink-0">
-                  <span
-                    className="w-2 h-[2px] opacity-40"
-                    style={{ backgroundColor: night ? '#509CFF' : '#2E6B9E' }}
-                  />
-                  <span
-                    className="w-2 h-[2px]"
-                    style={{ backgroundColor: night ? '#509CFF' : '#2E6B9E' }}
-                  />
-                </span>
-                <span>Done / remaining</span>
-              </div>
-            </div>
-
-            <div
-              className="mt-1 pt-1.5 border-t px-1 flex flex-wrap gap-1"
+              className="min-h-0 overflow-y-auto px-2 pb-1.5 pt-1 border-t flex flex-col gap-0.5"
               style={{ borderColor: 'var(--border)' }}
             >
-              {REGION_PRESETS.map((reg) => (
-                <button
-                  key={reg.id}
-                  type="button"
-                  onClick={() =>
-                    mapRef.current?.flyTo({
-                      center: reg.center,
-                      zoom: reg.zoom,
-                      pitch:
-                        projectionRef.current === 'globe'
-                          ? GLOBAL_CAMERA.globePitch
-                          : GLOBAL_CAMERA.flatPitch,
-                      duration: reducedMotion ? 0 : 750,
-                    })
-                  }
-                  className="px-1.5 py-0.5 rounded-[4px] border font-ui text-[9.5px] font-medium cursor-pointer transition-colors hover:bg-[var(--bg-subtle)]"
-                  style={{
-                    borderColor: 'var(--border)',
-                    color: 'var(--ink-body)',
-                    backgroundColor: 'var(--surface-solid)',
-                  }}
-                >
-                  {reg.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </aside>
+              {ALL_MODES.map((m) => {
+                const color = getTrajectoryHex(m, theme, false);
+                const isSelected = modeFilter === m;
+                const isLayerHidden = m === 'AIR' && !activeLayers.flights && modeFilter === 'ALL';
+                const info = modeCounts[m];
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => onModeFilterChange?.(isSelected ? 'ALL' : m)}
+                    aria-pressed={isSelected}
+                    title={isLayerHidden ? 'Air layer hidden in All view — click to focus Air routes' : `Filter ${MODE_DISPLAY_META[m].label} freight`}
+                    className={`w-full flex items-center justify-between gap-1.5 px-1.5 py-0.5 rounded-[5px] text-left transition-colors cursor-pointer hover:bg-[var(--bg-subtle)] ${isLayerHidden ? 'opacity-55' : ''}`}
+                    style={{
+                      backgroundColor: isSelected
+                        ? `color-mix(in srgb, ${color} 14%, transparent)`
+                        : 'transparent',
+                    }}
+                  >
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={`/icons/freight/${m.toLowerCase()}.svg`}
+                        alt=""
+                        width={16}
+                        height={16}
+                        className="w-4 h-4 shrink-0 object-contain"
+                      />
+                      <span
+                        className="font-ui text-[10.5px] font-medium leading-[15px] truncate"
+                        style={{ color: isSelected ? 'var(--ink-loud)' : 'var(--ink-body)' }}
+                      >
+                        {MODE_DISPLAY_META[m].label}
+                        {isLayerHidden ? ' (off)' : ''}
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 font-mono text-[10px] leading-[15px] tabular-nums shrink-0">
+                      {info.alerts > 0 && (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full"
+                          style={{ backgroundColor: crimsonHex }}
+                          title={`${info.alerts} alerted`}
+                        />
+                      )}
+                      <span style={{ color: 'var(--ink-muted)' }}>{info.total}</span>
+                    </span>
+                  </button>
+                );
+              })}
 
-      {/* Subtle Zoom + Fit Controls (stacked neatly above bottom-right Reset button) */}
-      <div className="absolute bottom-12 right-3 z-20 flex flex-col gap-1">
-        <button
-          type="button"
-          onClick={() => applyZoom(1.0)}
-          aria-label="Zoom in"
-          title="Zoom in"
-          className="w-7 h-7 inline-flex items-center justify-center rounded-[6px] border cursor-pointer transition-colors hover:bg-[var(--surface-solid)]"
-          style={{
-            backgroundColor: 'var(--surface-glass)',
-            borderColor: 'var(--border)',
-            color: 'var(--ink-loud)',
-            backdropFilter: 'blur(8px)',
-          }}
-        >
-          <Plus className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => applyZoom(-1.0)}
-          aria-label="Zoom out"
-          title="Zoom out"
-          className="w-7 h-7 inline-flex items-center justify-center rounded-[6px] border cursor-pointer transition-colors hover:bg-[var(--surface-solid)]"
-          style={{
-            backgroundColor: 'var(--surface-glass)',
-            borderColor: 'var(--border)',
-            color: 'var(--ink-loud)',
-            backdropFilter: 'blur(8px)',
-          }}
-        >
-          <Minus className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => fitVisibleBounds(visibleRoutes, visibleAssets, modeFilter)}
-          aria-label="Fit visible fleet"
-          title="Fit visible corridors & assets"
-          className="w-7 h-7 inline-flex items-center justify-center rounded-[6px] border cursor-pointer transition-colors hover:bg-[var(--surface-solid)]"
-          style={{
-            backgroundColor: 'var(--surface-glass)',
-            borderColor: 'var(--border)',
-            color: 'var(--ink-loud)',
-            backdropFilter: 'blur(8px)',
-          }}
-        >
-          <Maximize2 className="w-3 h-3" />
-        </button>
+              <div
+                className="mt-0.5 pt-1 border-t flex flex-col gap-0.5 px-1.5 font-ui text-[10px] leading-[13px]"
+                style={{ borderColor: 'var(--border)', color: 'var(--ink-muted)' }}
+              >
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: night ? '#2BA88A' : '#0F6B5B' }}
+                  />
+                  <span>On-time / nominal</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: crimsonHex }}
+                  />
+                  <span>Delayed / alert</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-flex items-center w-3.5 shrink-0">
+                    <span
+                      className="w-1.5 h-[2px] opacity-40"
+                      style={{ backgroundColor: night ? '#509CFF' : '#2E6B9E' }}
+                    />
+                    <span
+                      className="w-2 h-[2px]"
+                      style={{ backgroundColor: night ? '#509CFF' : '#2E6B9E' }}
+                    />
+                  </span>
+                  <span>Done / remaining</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <svg width="12" height="12" viewBox="0 0 48 48" className="shrink-0" aria-hidden="true">
+                    <circle cx="24" cy="24" r="18.5" fill={night ? '#0E1C36' : '#FFFFFF'} stroke={night ? '#509CFF' : '#2E6B9E'} strokeWidth="3" />
+                    <circle cx="24" cy="14.5" r="2.7" fill="none" stroke={night ? '#8CC0FF' : '#1E4F7A'} strokeWidth="2.8" />
+                    <line x1="24" y1="17.2" x2="24" y2="33.5" stroke={night ? '#8CC0FF' : '#1E4F7A'} strokeWidth="3" strokeLinecap="round" />
+                    <path d="M14.5 26.8c0 5.4 4.2 8.2 9.5 8.2s9.5-2.8 9.5-8.2" fill="none" stroke={night ? '#8CC0FF' : '#1E4F7A'} strokeWidth="3" strokeLinecap="round" />
+                  </svg>
+                  <span>Maritime port</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <svg width="12" height="12" viewBox="0 0 48 48" className="shrink-0" aria-hidden="true">
+                    <rect x="6" y="6" width="36" height="36" rx="8.5" fill={night ? '#19162D' : '#F8F6FC'} stroke={night ? '#9B8EE0' : '#5F509D'} strokeWidth="3" />
+                    <path d="M13 22.8L24 14l11 8.8v10.7a1.5 1.5 0 0 1-1.5 1.5h-19A1.5 1.5 0 0 1 13 33.5Z" fill="none" stroke={night ? '#BFB4F0' : '#4E4086'} strokeWidth="2.8" strokeLinejoin="round" />
+                  </svg>
+                  <span>Warehouse / depot</span>
+                </div>
+              </div>
+
+              <div
+                className="mt-0.5 pt-1 border-t px-0.5 flex flex-wrap gap-1"
+                style={{ borderColor: 'var(--border)' }}
+              >
+                {REGION_PRESETS.map((reg) => (
+                  <button
+                    key={reg.id}
+                    type="button"
+                    onClick={() => {
+                      if (webglError) {
+                        fallbackFlyToRef.current?.(reg.center[0], reg.center[1], reg.zoom);
+                        return;
+                      }
+                      mapRef.current?.flyTo({
+                        center: reg.center,
+                        zoom: reg.zoom,
+                        pitch:
+                          projectionRef.current === 'globe'
+                            ? GLOBAL_CAMERA.globePitch
+                            : GLOBAL_CAMERA.flatPitch,
+                        duration: reducedMotion ? 0 : 750,
+                      });
+                    }}
+                    className="px-1.5 py-0.5 rounded-[4px] border font-ui text-[9.5px] font-medium leading-[12px] cursor-pointer transition-colors hover:bg-[var(--bg-subtle)]"
+                    style={{
+                      borderColor: 'var(--border)',
+                      color: 'var(--ink-body)',
+                      backgroundColor: 'var(--surface-solid)',
+                    }}
+                  >
+                    {reg.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </aside>
+
+        {/* Compact Horizontal Zoom + Fit Controls (anchored neatly above bottom-right Reset button) */}
+        <div className="shrink-0 pointer-events-auto flex flex-row items-center gap-1">
+          <button
+            type="button"
+            onClick={() => applyZoom(1.0)}
+            aria-label="Zoom in"
+            title="Zoom in"
+            className="w-7 h-7 inline-flex items-center justify-center rounded-[6px] border cursor-pointer transition-colors hover:bg-[var(--surface-solid)]"
+            style={{
+              backgroundColor: 'var(--surface-glass)',
+              borderColor: 'var(--border)',
+              color: 'var(--ink-loud)',
+              backdropFilter: 'blur(8px)',
+            }}
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => applyZoom(-1.0)}
+            aria-label="Zoom out"
+            title="Zoom out"
+            className="w-7 h-7 inline-flex items-center justify-center rounded-[6px] border cursor-pointer transition-colors hover:bg-[var(--surface-solid)]"
+            style={{
+              backgroundColor: 'var(--surface-glass)',
+              borderColor: 'var(--border)',
+              color: 'var(--ink-loud)',
+              backdropFilter: 'blur(8px)',
+            }}
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => fitVisibleBounds(visibleRoutes, visibleAssets, modeFilter)}
+            aria-label="Fit visible fleet"
+            title="Fit visible corridors & assets"
+            className="w-7 h-7 inline-flex items-center justify-center rounded-[6px] border cursor-pointer transition-colors hover:bg-[var(--surface-solid)]"
+            style={{
+              backgroundColor: 'var(--surface-glass)',
+              borderColor: 'var(--border)',
+              color: 'var(--ink-loud)',
+              backdropFilter: 'blur(8px)',
+            }}
+          >
+            <Maximize2 className="w-3 h-3" />
+          </button>
+        </div>
       </div>
 
       {/* Unobtrusive Basemap Attribution */}
@@ -1994,7 +2430,7 @@ export default function GlobeMap({
           color: 'var(--ink-muted)',
         }}
       >
-        © OpenFreeMap · © OpenMapTiles · © OSM
+        {webglError ? '© Natural Earth · 2D SVG Fallback' : '© OpenFreeMap · © OpenMapTiles · © OSM'}
       </div>
 
       {/* Selected Port / Chokepoint Card */}

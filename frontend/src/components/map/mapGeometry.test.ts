@@ -132,6 +132,12 @@ describe('mapGeometry — antimeridian, routes, arcs, bounds & projection helper
 
     const flatSky = buildSkyConfig('night', 'mercator');
     expect(flatSky['atmosphere-blend']).toBe(0);
+    expect(flatSky['sky-color']).toBe('transparent');
+    expect(flatSky['horizon-color']).toBe('transparent');
+    expect(flatSky['fog-color']).toBe('transparent');
+    expect(flatSky['sky-horizon-blend']).toBe(0);
+    expect(flatSky['horizon-fog-blend']).toBe(1);
+    expect(flatSky['fog-ground-blend']).toBe(1);
 
     const nightGlobeSky = buildSkyConfig('night', 'globe');
     expect(nightGlobeSky['sky-color']).toBe('#090F22');

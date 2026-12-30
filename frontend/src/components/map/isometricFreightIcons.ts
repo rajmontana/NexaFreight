@@ -689,27 +689,27 @@ export function buildIsometricMapMarkerSvg(
   let base = '';
   if (variant === 'selected') {
     base =
-      `<circle cx="32" cy="34" r="28" fill="${modeColor}" fill-opacity="${isNight ? 0.28 : 0.16}" stroke="${isNight ? '#FFFFFF' : '#1C1B18'}" stroke-width="2.4"/>` +
-      `<circle cx="32" cy="34" r="23.5" fill="${isNight ? 'rgba(13,22,42,0.86)' : 'rgba(255,255,255,0.92)'}" stroke="${modeColor}" stroke-width="1.6"/>`;
+      `<circle cx="32" cy="33" r="27.5" fill="${modeColor}" fill-opacity="${isNight ? 0.28 : 0.16}" stroke="${isNight ? '#FFFFFF' : '#1C1B18'}" stroke-width="2.6"/>` +
+      `<circle cx="32" cy="33" r="23" fill="${isNight ? 'rgba(13,22,42,0.88)' : 'rgba(255,255,255,0.94)'}" stroke="${modeColor}" stroke-width="1.8"/>`;
   } else if (variant === 'disrupted') {
     base =
-      `<circle cx="32" cy="34" r="27" fill="${crimson}" fill-opacity="${isNight ? 0.30 : 0.18}" stroke="${crimson}" stroke-width="2.2"/>` +
-      `<circle cx="32" cy="34" r="22.5" fill="${isNight ? 'rgba(36,14,22,0.88)' : 'rgba(255,248,248,0.94)'}" stroke="${crimson}" stroke-width="1.2" stroke-opacity="0.7"/>`;
+      `<circle cx="32" cy="33" r="27" fill="${crimson}" fill-opacity="${isNight ? 0.30 : 0.18}" stroke="${crimson}" stroke-width="2.4"/>` +
+      `<circle cx="32" cy="33" r="22.5" fill="${isNight ? 'rgba(36,14,22,0.90)' : 'rgba(255,248,248,0.95)'}" stroke="${crimson}" stroke-width="1.4" stroke-opacity="0.78"/>`;
   } else {
     base =
-      `<ellipse cx="32" cy="48" rx="20" ry="7.2" fill="${isNight ? 'rgba(4,9,20,0.52)' : 'rgba(28,27,24,0.14)'}"/>` +
-      `<circle cx="32" cy="34" r="23.5" fill="${isNight ? 'rgba(12,20,38,0.72)' : 'rgba(255,253,248,0.86)'}" stroke="${isNight ? modeColor : 'rgba(42,56,72,0.18)'}" stroke-width="${isNight ? 1.5 : 1.0}"/>`;
+      `<ellipse cx="32" cy="48.5" rx="19" ry="6.2" fill="${isNight ? 'rgba(4,9,20,0.52)' : 'rgba(28,27,24,0.16)'}"/>` +
+      `<circle cx="32" cy="33" r="22.5" fill="${isNight ? 'rgba(12,20,38,0.78)' : 'rgba(255,253,248,0.92)'}" stroke="${isNight ? modeColor : 'rgba(42,56,72,0.26)'}" stroke-width="${isNight ? 1.8 : 1.3}"/>`;
   }
 
   // Subtle crisp alert pip badge in top-right corner when disrupted
   const pip =
     variant === 'disrupted'
-      ? `<circle cx="51" cy="14" r="7.5" fill="${crimson}" stroke="#FFFFFF" stroke-width="2"/>` +
-        `<rect x="49.9" y="9.8" width="2.2" height="5.2" rx="1.1" fill="#FFFFFF"/>` +
-        `<circle cx="51" cy="17.2" r="1.2" fill="#FFFFFF"/>`
+      ? `<circle cx="51" cy="13" r="8" fill="${crimson}" stroke="#FFFFFF" stroke-width="2.1"/>` +
+        `<rect x="49.8" y="8.4" width="2.4" height="5.4" rx="1.2" fill="#FFFFFF"/>` +
+        `<circle cx="51" cy="16.4" r="1.3" fill="#FFFFFF"/>`
       : '';
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">${base}<g transform="translate(32,33.5) scale(0.68) translate(-32,-32)">${renderVehicleBody(mode, facing)}</g>${pip}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">${base}<g transform="translate(32,32.5) scale(0.76) translate(-32,-32)">${renderVehicleBody(mode, facing)}</g>${pip}</svg>`;
 }
 
 export interface DecodedFreightSprite {

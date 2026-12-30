@@ -198,6 +198,11 @@ export type PortFeatureCollection = GeoJSON.FeatureCollection<GeoJSON.Point, Por
 export interface WarehouseFeatureProperties {
   warehouse_id: string
   name: string
+  locode?: string
+  facility_type?: string
+  type_description?: string
+  transport_mode?: string
+  status?: string
 }
 
 export type WarehouseFeatureCollection = GeoJSON.FeatureCollection<GeoJSON.Point, WarehouseFeatureProperties>

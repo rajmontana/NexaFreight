@@ -86,6 +86,7 @@ function ControlTower() {
   }, [isHydrated, isAuthenticated, router]);
 
   const [projection, setProjection] = useState<MapProjection>('globe');
+  const [webglFallback, setWebglFallback] = useState(false);
   const [activeLayers, setActiveLayers] = useState<Record<string, boolean>>({
     ...DEFAULT_ACTIVE_LAYERS,
   });
@@ -263,7 +264,13 @@ function ControlTower() {
     { value: 'RAIL', label: 'Rail' },
   ];
 
-  const projectionOptions: Array<{ value: MapProjection; label: React.ReactNode; ariaLabel: string }> = [
+  const projectionOptions: Array<{
+    value: MapProjection;
+    label: React.ReactNode;
+    ariaLabel: string;
+    disabled?: boolean;
+    title?: string;
+  }> = [
     {
       value: 'mercator',
       label: (
@@ -273,6 +280,7 @@ function ControlTower() {
         </span>
       ),
       ariaLabel: '2D Mercator map',
+      title: webglFallback ? '2D SVG fallback active (WebGL2 unavailable)' : '2D Mercator map',
     },
     {
       value: 'globe',
@@ -282,7 +290,9 @@ function ControlTower() {
           3D
         </span>
       ),
-      ariaLabel: '3D Globe view',
+      ariaLabel: webglFallback ? '3D Globe unavailable without WebGL2' : '3D Globe view',
+      disabled: webglFallback,
+      title: webglFallback ? '3D Globe requires WebGL2' : '3D Globe view',
     },
   ];
 
@@ -350,8 +360,10 @@ function ControlTower() {
         <div className="flex items-center gap-1.5 flex-shrink-0">
           <SlidingTabPill
             options={projectionOptions}
-            value={projection}
-            onChange={setProjection}
+            value={webglFallback ? 'mercator' : projection}
+            onChange={(next) => {
+              if (!webglFallback) setProjection(next);
+            }}
             layoutId="tower-projection-pill"
           />
 
@@ -449,6 +461,7 @@ function ControlTower() {
                 onLayerCountsChange={setLayerCounts}
                 onMouseCoords={setCoords}
                 onViewStateChange={setMapView}
+                onWebglFallbackChange={setWebglFallback}
               />
             </ErrorBoundary>
 

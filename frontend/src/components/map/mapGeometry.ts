@@ -63,7 +63,16 @@ export function getModeColor(mode: TransportModeKey, theme: ThemeMode, disrupted
 
 export function buildSkyConfig(theme: ThemeMode, projection: MapProjection): SkySpecification {
   if (projection === 'mercator') {
+    // In MapLibre v6 fog shader: `if (fog_depth <= u_fog_ground_blend) discard;`
+    // So 1.0 (not 0) discards ground fog completely during transitions — matching
+    // MapLibre's own Sky.setSky(undefined) default.
     return {
+      'sky-color': 'transparent',
+      'sky-horizon-blend': 0,
+      'horizon-color': 'transparent',
+      'horizon-fog-blend': 1,
+      'fog-color': 'transparent',
+      'fog-ground-blend': 1,
       'atmosphere-blend': 0,
     };
   }
