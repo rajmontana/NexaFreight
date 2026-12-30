@@ -712,11 +712,12 @@ async def shipment_financials(
             calculate_demurrage,
         )
 
+        from nexafreight.core.constants import DEFAULT_USD_INR
         demurrage = calculate_demurrage(
             extra_days=dwell_days,
             free_days=int(params.get_int("demurrage.free_days", DEMURRAGE_FREE_DAYS)),
             daily_rate=params.get_float("demurrage.rate_inr_per_box_day", 5500.0)
-            / params.get_float("fx.usd_inr", 95.8),
+            / params.get_float("fx.usd_inr", DEFAULT_USD_INR),
         ) * max(1, shipment.container_count)
 
     weight_t = max(1, shipment.container_count) * TONNES_PER_CONTAINER

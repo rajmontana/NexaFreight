@@ -176,6 +176,14 @@ class WindowSliceOut(BaseModel):
     undecided_pending_sla_est: float = 0.0
     undecided_pending_demurrage_est: float = 0.0
     undecided_total_pending_est: float = 0.0
+    upcoming_shipments: int = 0
+    upcoming_pending_sla_est: float = 0.0
+    upcoming_pending_demurrage_est: float = 0.0
+    upcoming_pending_est: float = 0.0
+    overdue_unsettled_shipments: int = 0
+    overdue_unsettled_pending_sla_est: float = 0.0
+    overdue_unsettled_pending_demurrage_est: float = 0.0
+    overdue_unsettled_pending_est: float = 0.0
 
 
 class AnalyticsFinancialRow(BaseModel):

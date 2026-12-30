@@ -37,12 +37,14 @@ from nexafreight.services.alert_engine import (
 from nexafreight.services.disruption_detector import TONNES_PER_CONTAINER
 from nexafreight.services.insurance import calculate_insurance_delta
 from nexafreight.services.financial_engine import (
+    FREIGHT_RATE_PER_T_KM,
     calculate_co2_cost,
     calculate_co2_kg,
     calculate_freight_cost,
     calculate_sla_penalty_weekly,
 )
 from nexafreight.core import params
+from nexafreight.core.constants import DEFAULT_USD_INR
 
 logger = logging.getLogger(__name__)
 
@@ -408,8 +410,9 @@ def _create_modal_option(
     sla_penalty, breaches = _score_sla(orders, revised_eta)
     total = cost_delta + carbon + sla_penalty + insurance_delta
 
-    fx_rate = params.get_float("fx.usd_inr", 95.8)
-    air_rate = params.get_float("freight.rate.air", 0.90)
+    fx_rate = params.get_float("fx.usd_inr", DEFAULT_USD_INR)
+    air_rate = FREIGHT_RATE_PER_T_KM["AIR"]
+    inr_equiv_usd = 72.0 / fx_rate if fx_rate > 0 else 0.0
 
     return RerouteOption(
         option_key="MODAL_SHIFT_AIR",
@@ -430,7 +433,7 @@ def _create_modal_option(
         total_impact_usd=total,
         assumptions=[
             f"Air transit via block-time model + {handling_hours:.0f}h handling.",
-            f"Air freight ${air_rate:g}/t-km (NCAER Rs72/tkm anchor / fx {fx_rate:g}) vs current-mode rate.",
+            f"Air freight ${air_rate:.2f}/t-km pinned (eval/references.yaml; NCAER Rs72/t-km / fx {fx_rate:g} = ${inr_equiv_usd:.3f}/t-km) vs current-mode rate.",
             "Insurance premium delta included (air 0.75% vs ocean 0.30% of 110% insured value).",
         ],
         route_template={"legs": [{"mode": "AIR", "to": "DESTINATION"}]},

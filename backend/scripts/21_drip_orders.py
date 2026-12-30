@@ -327,7 +327,9 @@ class WorldDripper:
         window_days = self.rng.randint(6, 25)
         deadline = order_date + timedelta(days=window_days)
         revenue = round(self.rng.uniform(20_000, 100_000), 2)
-        shipping_cost = round(revenue * self.rng.uniform(0.08, 0.25), 2)
+        # Provisional until legs are materialized; replaced with canonical
+        # calculate_freight_cost sum below so shipping_cost matches leg physics.
+        shipping_cost = 0.0
 
         order_number = f"ORD-W{order_day.strftime('%Y%m%d')}-{seq:03d}"
         order = Order(
@@ -389,9 +391,24 @@ class WorldDripper:
 
         legs = await self._materialize_legs(session, shipment_id, itineraries[0], world)
         if legs:
+            from nexafreight.services.disruption_detector import TONNES_PER_CONTAINER
+            from nexafreight.services.financial_engine import calculate_freight_cost
+
             modes = [str(leg.transport_mode) for leg in legs]
             shipment.primary_transport_mode = TransportMode(modes[0])
             order.shipping_mode = TransportMode(modes[0])
+            weight_t = max(1, shipment.container_count or 1) * TONNES_PER_CONTAINER
+            order.shipping_cost = round(
+                sum(
+                    calculate_freight_cost(
+                        leg.distance_km or 0.0,
+                        weight_t,
+                        str(leg.transport_mode),
+                    )
+                    for leg in legs
+                ),
+                2,
+            )
         shipment.strictest_sla_deadline = deadline
         shipment.status = self._shipment_state(legs, world)
         if shipment.status == ShipmentStatus.DELIVERED:

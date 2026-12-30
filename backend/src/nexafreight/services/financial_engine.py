@@ -5,22 +5,28 @@ deterministic and unit-testable. Used by the alert engine, reroute
 engine, SLA checker (Definitive Plan Phases 1-6), and the shipment
 financials endpoint.
 
-Rates & caps (calibrated to published anchors — Regulatory_Tax_Reference.md SS8;
+Rates & caps (calibrated to published anchors — eval/references.yaml;
 fx USD/INR = 95.8):
 - SLA penalty: LD norms — 0.5% of order value per WEEK late (WEEKLY rounding),
   capped at 10% (calculate_sla_penalty_weekly). The legacy 5%/day function is
   kept for backward compatibility but overstates LD norms ~7x.
 - Demurrage: 4 free days, then Rs5,500/container/day (= $57.41 at fx 95.8;
   JNPT band Rs3-8k/box/day); after 7 billable days the rate doubles.
-- Freight: per-mode $/tonne-km (SEA 0.012 mainline; AIR 0.9 = NCAER Rs72/tkm
-  anchor; ROAD 0.0334 = Rs3.2/tkm bottom-up; RAIL 0.0146 = Rs1.4/tkm class-avg).
+- Freight: per-mode $/tonne-km (SEA 0.012 mainline; AIR 0.90 pinned anchor
+  [note: Rs72/tkm / fx 95.8 = $0.752/tkm, legacy pin retained per references.yaml];
+  ROAD 0.0334 = Rs3.2/tkm bottom-up / 95.8; RAIL 0.0146 = Rs1.4/tkm class-avg / 95.8).
 - CO2: per-mode g/tonne-km emission factors from GLEC_CO2_G_PER_TONNE_KM
-  (SEA 8.0, ROAD 62.0, RAIL 28.0, AIR 602.0) priced at $0.08/kg
+  (TTW basis: SEA 8.0, ROAD 62.0, RAIL 28.0, AIR 602.0) priced at $0.08/kg
   (CBAM transitory price anchor).
 """
 
 from __future__ import annotations
-from nexafreight.core.constants import CARBON_COST_PER_KG, GLEC_CO2_G_PER_TONNE_KM
+from nexafreight.core.constants import (
+    CARBON_COST_PER_KG,
+    CO2_EMISSION_BASIS,
+    DEFAULT_USD_INR,
+    GLEC_CO2_G_PER_TONNE_KM,
+)
 
 import math
 from dataclasses import dataclass, field
@@ -46,8 +52,8 @@ SLA_PENALTY_CAP_PCT: float = 0.10
 DEMURRAGE_FREE_DAYS: int = 4
 
 #: Demurrage charge per container-day, tier 1 (days 1-7 after free period).
-#: Rs5,500/box/day (JNPT band mid, Regulatory doc SS8) / fx 95.8 = $57.41.
-DEMURRAGE_DAILY_RATE: float = 5500.0 / 95.8
+#: Rs5,500/box/day (JNPT band mid, eval/references.yaml) / DEFAULT_USD_INR = $57.41.
+DEMURRAGE_DAILY_RATE: float = 5500.0 / DEFAULT_USD_INR
 
 #: Billable days at tier 1 before the rate doubles.
 DEMURRAGE_TIER1_DAYS: int = 7
@@ -55,10 +61,11 @@ DEMURRAGE_TIER1_DAYS: int = 7
 #: Tier-2 rate multiplier applied beyond tier 1.
 DEMURRAGE_TIER2_MULTIPLIER: float = 2.0
 
-#: Nominal freight rates, USD per tonne-km, by transport mode.
-#: Anchors: SEA $0.012 mainline (INDUSTRY); AIR $0.9 = NCAER Rs72/tkm / fx 88
-#: (closes E9, was 1.8 = 2x the national anchor); ROAD Rs3.2/tkm / 95.8 = 0.0334
-#: (DERIVED bottom-up, was 0.06); RAIL Rs1.4/tkm class-avg / 95.8 = 0.0146.
+#: Nominal freight rates, USD per tonne-km, by transport mode (eval/references.yaml).
+#: - SEA:  $0.012/t-km mainline container nominal (INDUSTRY)
+#: - AIR:  $0.90/t-km pinned (Rs72/t-km / fx 95.8 = $0.752/t-km; legacy pin kept)
+#: - ROAD: $0.0334/t-km (Rs3.2/t-km bottom-up / 95.8; DPIIT-NCAER road band ~Rs3.78/t-km)
+#: - RAIL: $0.0146/t-km (Rs1.4/t-km class-avg / 95.8; DPIIT-NCAER rail band ~Rs1.96/t-km)
 FREIGHT_RATE_PER_T_KM: dict[str, float] = {
     "SEA": 0.012,
     "AIR": 0.9,
@@ -66,10 +73,9 @@ FREIGHT_RATE_PER_T_KM: dict[str, float] = {
     "RAIL": 0.0146,
 }
 
-#: CO2 emission factors, grams per tonne-km, by transport mode.
-#: SEA: GLEC v3.2 deep-sea container 7.6 (>=8k TEU) - 9.1 (3-8k TEU);
-#: 8.0 = mid for the modeled vessel mix (was 6.5, below the entire band).
+#: CO2 emission factors, grams per tonne-km, by transport mode (TTW basis).
 CO2_G_PER_T_KM: dict[str, float] = GLEC_CO2_G_PER_TONNE_KM
+CO2_BASIS: str = CO2_EMISSION_BASIS
 
 
 # ---------------------------------------------------------------------------

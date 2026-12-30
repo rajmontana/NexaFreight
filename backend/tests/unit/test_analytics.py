@@ -66,6 +66,62 @@ def test_window_stats_cumulative_membership() -> None:
     assert month.undecided_pending_sla_est == 800.0
     assert month.undecided_pending_demurrage_est == 250.0
     assert month.undecided_total_pending_est == 1_050.0
+    assert month.upcoming_shipments == 2
+    assert month.overdue_unsettled_shipments == 0
+    assert month.overdue_unsettled_pending_est == 0.0
+
+
+def test_window_stats_splits_upcoming_and_overdue_unsettled() -> None:
+    """Past-due undecided non-delivered shipments appear in overdue_unsettled."""
+    upcoming = _agg(
+        shipment_id="s-up",
+        status="IN_TRANSIT",
+        revenue_usd=6_000.0,
+        shipping_cost_usd=1_000.0,
+        decided=False,
+        pending_sla_est_usd=300.0,
+        pending_demurrage_est_usd=100.0,
+        deadlines=[NOW + timedelta(days=5)],
+    )
+    overdue_open = _agg(
+        shipment_id="s-overdue-open",
+        status="DELAYED",
+        revenue_usd=10_000.0,
+        shipping_cost_usd=2_000.0,
+        decided=False,
+        pending_sla_est_usd=1_200.0,
+        pending_demurrage_est_usd=450.0,
+        deadlines=[NOW - timedelta(days=4)],
+    )
+    overdue_delivered = _agg(
+        shipment_id="s-overdue-done",
+        status="DELIVERED",
+        decided=False,
+        pending_sla_est_usd=900.0,
+        pending_demurrage_est_usd=300.0,
+        deadlines=[NOW - timedelta(days=10)],
+    )
+    overdue_decided = _agg(
+        shipment_id="s-overdue-decided",
+        status="IN_TRANSIT",
+        decided=True,
+        pending_sla_est_usd=500.0,
+        pending_demurrage_est_usd=200.0,
+        deadlines=[NOW - timedelta(days=3)],
+    )
+
+    month = window_stats(
+        [upcoming, overdue_open, overdue_delivered, overdue_decided],
+        now=NOW,
+        window_days=30.0,
+    )
+    assert month.shipments == 1
+    assert month.upcoming_shipments == 1
+    assert month.upcoming_pending_est == 400.0
+    assert month.overdue_unsettled_shipments == 1
+    assert month.overdue_unsettled_pending_sla_est == 1_200.0
+    assert month.overdue_unsettled_pending_demurrage_est == 450.0
+    assert month.overdue_unsettled_pending_est == 1_650.0
 
 
 async def test_scorecard_endpoint_window_shape(

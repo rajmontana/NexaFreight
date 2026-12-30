@@ -1,5 +1,5 @@
 import { CHARTROOM } from './freightMarkers'
-import { formatInrCompact } from '@/lib/format/inr'
+import { DEFAULT_USD_INR, formatInrCompact } from '@/lib/format/inr'
 
 export function esc(value: unknown): string {
   return String(value ?? '')
@@ -133,5 +133,5 @@ function usdRate(): number {
   if (_rate !== null) return _rate
   const raw = process.env.NEXT_PUBLIC_USD_INR
   const n = raw ? Number(raw) : Number.NaN
-  return Number.isFinite(n) && n > 0 ? n : 95.8
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_USD_INR
 }

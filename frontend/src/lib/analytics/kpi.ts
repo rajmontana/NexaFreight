@@ -63,19 +63,29 @@ export function deriveExposure(
     return { ...base, display: NO_DATA, value: null, detail: 'no financial window', available: false }
   }
 
-  const usd = slice.undecided_total_pending_est ?? 0
-  const inr = usdToInr(usd, rate)
-  const sla = usdToInr(slice.undecided_pending_sla_est ?? 0, rate)
-  const dem = usdToInr(slice.undecided_pending_demurrage_est ?? 0, rate)
+  const upcomingUsd = slice.upcoming_pending_est ?? slice.undecided_total_pending_est ?? 0
+  const overdueUsd = slice.overdue_unsettled_pending_est ?? 0
+  const overdueCount = slice.overdue_unsettled_shipments ?? 0
+  const inr = usdToInr(upcomingUsd + overdueUsd, rate)
+  const upcomingSla = usdToInr(slice.upcoming_pending_sla_est ?? slice.undecided_pending_sla_est ?? 0, rate)
+  const upcomingDem = usdToInr(slice.upcoming_pending_demurrage_est ?? slice.undecided_pending_demurrage_est ?? 0, rate)
+
+  let detail: string
+  if (overdueCount > 0 && upcomingUsd > 0) {
+    detail = `${slice.shipments} upcoming + ${overdueCount} overdue unsettled`
+  } else if (overdueCount > 0) {
+    detail = `${overdueCount} overdue unsettled`
+  } else if (upcomingSla + upcomingDem > 0) {
+    detail = `SLA + demurrage, ${slice.shipments} shipments`
+  } else {
+    detail = `${slice.shipments} shipments, nothing pending`
+  }
 
   return {
     ...base,
     display: '',
     value: inr,
-    detail:
-      sla + dem > 0
-        ? `SLA + demurrage, ${slice.shipments} shipments`
-        : `${slice.shipments} shipments, nothing pending`,
+    detail,
     available: true,
   }
 }

@@ -543,16 +543,38 @@ def _yen_k_shortest(
 # ---------------------------------------------------------------------------
 
 
+DEFAULT_WEIGHT_PROFILES: dict[str, dict[str, float]] = {
+    "CRITICAL": {"cost": 0.10, "time": 0.55, "reliability": 0.20, "co2": 0.05, "risk": 0.10},
+    "STANDARD": {"cost": 0.40, "time": 0.25, "reliability": 0.20, "co2": 0.10, "risk": 0.05},
+    "ECONOMY": {"cost": 0.60, "time": 0.10, "reliability": 0.15, "co2": 0.10, "risk": 0.05},
+    "GREEN": {"cost": 0.20, "time": 0.15, "reliability": 0.15, "co2": 0.45, "risk": 0.05},
+}
+
+
+def _normalize_weights(weights: dict[str, float]) -> dict[str, float]:
+    """Validate finite non-negative weights and normalize them to sum to 1.0."""
+    keys = ("cost", "time", "reliability", "co2", "risk")
+    raw: dict[str, float] = {}
+    for k in keys:
+        val = float(weights.get(k, 0.0))
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"Invalid planner weight {k}={val!r}; expected finite >= 0")
+        raw[k] = val
+    total = sum(raw.values())
+    if total <= 0.0 or not math.isfinite(total):
+        raise ValueError(f"Invalid planner weight sum {total!r}; expected > 0")
+    return {k: v / total for k, v in raw.items()}
+
+
 def _load_weights(priority: str) -> dict[str, float]:
-    """Load objective weight profile for the given priority from params."""
+    """Load and normalize objective weight profile for the given priority."""
     p = priority.upper()
-    return {
-        "cost": params.get_float(f"plan.weight.{p}.cost", 0.4),
-        "time": params.get_float(f"plan.weight.{p}.time", 0.25),
-        "reliability": params.get_float(f"plan.weight.{p}.reliability", 0.2),
-        "co2": params.get_float(f"plan.weight.{p}.co2", 0.1),
-        "risk": params.get_float(f"plan.weight.{p}.risk", 0.05),
+    defaults = DEFAULT_WEIGHT_PROFILES.get(p, DEFAULT_WEIGHT_PROFILES["STANDARD"])
+    raw = {
+        key: params.get_float(f"plan.weight.{p}.{key}", default_val)
+        for key, default_val in defaults.items()
     }
+    return _normalize_weights(raw)
 
 
 def _score_candidates(
@@ -567,11 +589,23 @@ def _score_candidates(
     if not candidates:
         return candidates
 
+    norm_w = _normalize_weights(weights)
+
     costs = [c.total_cost_usd for c in candidates]
     times = [c.total_time_h for c in candidates]
     co2s = [c.total_co2_kg for c in candidates]
     rels = [c.reliability_score for c in candidates]
     risks = [c.risk_index for c in candidates]
+
+    for name, vals in (
+        ("cost", costs),
+        ("time", times),
+        ("co2", co2s),
+        ("reliability", rels),
+        ("risk", risks),
+    ):
+        if any(not math.isfinite(v) for v in vals):
+            raise ValueError(f"Non-finite objective value in planner scoring: {name}")
 
     def _norm_minimize(vals: list[float], v: float) -> float:
         mn, mx = min(vals), max(vals)
@@ -592,11 +626,11 @@ def _score_candidates(
         nrel = _norm_maximize(rels, c.reliability_score)
         nrisk = _norm_minimize(risks, c.risk_index)
         c.score = round(
-            weights["cost"] * nc
-            + weights["time"] * nt
-            + weights["co2"] * nco2
-            + weights["reliability"] * nrel
-            + weights["risk"] * nrisk,
+            norm_w["cost"] * nc
+            + norm_w["time"] * nt
+            + norm_w["co2"] * nco2
+            + norm_w["reliability"] * nrel
+            + norm_w["risk"] * nrisk,
             4,
         )
 

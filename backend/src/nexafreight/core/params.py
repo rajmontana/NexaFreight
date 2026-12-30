@@ -6,7 +6,11 @@ with provenance passthrough. The cache should be refreshed periodically or at st
 """
 
 from __future__ import annotations
-from nexafreight.core.constants import GLEC_CO2_G_PER_TONNE_KM
+from nexafreight.core.constants import (
+    CARBON_COST_PER_KG,
+    DEFAULT_USD_INR,
+    GLEC_CO2_G_PER_TONNE_KM,
+)
 
 import logging
 from typing import Any, NamedTuple, overload, Literal
@@ -151,9 +155,9 @@ FALLBACK_DEFAULTS: dict[str, Any] = {
     "insurance.pct_of_value.road": 0.005,
     "insurance.pct_of_value.rail": 0.005,
     "insurance.insured_value_uplift": 1.10,
-    # FX and carbon (MARKET as-of 2026-09; REGULATORY CBAM transitory price)
-    "fx.usd_inr": 95.8,
-    "carbon.price_usd_per_kg": 0.08,
+    # FX and carbon (ECB/Frankfurter 2026-09-27; REGULATORY CBAM transitory price)
+    "fx.usd_inr": DEFAULT_USD_INR,
+    "carbon.price_usd_per_kg": CARBON_COST_PER_KG,
     # Time-World (task 6): disabled by default = world time == real time.
     # 20_build_demo_world.py sets anchor/boot/warp when it seeds the world.
     "time_world.enabled": "false",

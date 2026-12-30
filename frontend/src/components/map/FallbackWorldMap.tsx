@@ -189,29 +189,36 @@ export default function FallbackWorldMap({
     });
   }, [onFlyToRef]);
 
-  useEffect(() => {
-    if (!flyToLocation) return;
+  // Adjust view state when external camera props change (React-recommended
+  // render-phase adjustment instead of synchronous setState in useEffect).
+  const [prevFlyTo, setPrevFlyTo] = useState(flyToLocation);
+  if (flyToLocation && flyToLocation !== prevFlyTo) {
+    setPrevFlyTo(flyToLocation);
     const [cx, cy] = project(flyToLocation.lng, flyToLocation.lat);
     const scale = flyToLocation.zoom ? Math.max(1, Math.min(8, flyToLocation.zoom * 0.72)) : 2.6;
     setView({ cx, cy, scale });
-  }, [flyToLocation]);
+  }
 
-  useEffect(() => {
-    if (!focusTarget?.shipmentId) return;
-    const asset = assets.find((a) => a.shipmentId === focusTarget.shipmentId);
-    if (asset) {
-      const [cx, cy] = project(asset.lng, asset.lat);
-      setView((prev) => ({ cx, cy, scale: Math.max(prev.scale, 3.0) }));
+  const [prevFocusTarget, setPrevFocusTarget] = useState(focusTarget);
+  if (focusTarget !== prevFocusTarget) {
+    setPrevFocusTarget(focusTarget);
+    if (focusTarget?.shipmentId) {
+      const asset = assets.find((a) => a.shipmentId === focusTarget.shipmentId);
+      if (asset) {
+        const [cx, cy] = project(asset.lng, asset.lat);
+        setView((prev) => ({ cx, cy, scale: Math.max(prev.scale, 3.0) }));
+      }
     }
-  }, [focusTarget, assets]);
+  }
 
-  useEffect(() => {
-    if (!zoomOverride) return;
+  const [prevZoomOverride, setPrevZoomOverride] = useState(zoomOverride);
+  if (zoomOverride && zoomOverride !== prevZoomOverride) {
+    setPrevZoomOverride(zoomOverride);
     setView((v) => ({
       ...v,
       scale: Math.max(1, Math.min(10, v.scale * (zoomOverride.delta > 0 ? 1.3 : 1 / 1.3))),
     }));
-  }, [zoomOverride]);
+  }
 
   const vbWidth = VB_W / view.scale;
   const vbHeight = VB_H / view.scale;
@@ -231,7 +238,8 @@ export default function FallbackWorldMap({
   const inv = 1 / view.scale;
   const zoomT = Math.max(0, Math.min(1, (view.scale - 1) / 7));
   const iconSize = (14 + zoomT * 10.5) * inv;
-  const hubSize = (8.5 + zoomT * 4.2) * inv;
+  // Align hub/freight scale ratio closer to GlobeMap (0.80 -> 0.63 across zoom)
+  const hubSize = (10.5 + zoomT * 5.2) * inv;
   const chokeSize = (7.2 + zoomT * 2.2) * inv;
 
   const graticules = useMemo(() => {
@@ -486,21 +494,26 @@ export default function FallbackWorldMap({
                   strokeLinejoin="round"
                 />
                 <circle r={h * 0.28} fill={night ? '#0B142C' : '#FFFFFF'} />
-                {showLabels && view.scale >= 2.2 && (
-                  <text
-                    x={c.id === 'dover' ? -(h + 3 * inv) : h + 3 * inv}
-                    y={2.5 * inv}
-                    textAnchor={c.id === 'dover' ? 'end' : 'start'}
-                    fontSize={7.8 * inv}
-                    fill={night ? '#E8C675' : '#7C3E12'}
-                    stroke={labelHalo}
-                    strokeWidth={2 * inv}
-                    paintOrder="stroke"
-                    className="pointer-events-none select-none font-ui"
-                  >
-                    {c.name}
-                  </text>
-                )}
+                {showLabels && view.scale >= 2.2 && (() => {
+                  const leftAligned = c.id === 'dover' || c.id === 'hormuz';
+                  const dx = leftAligned ? -(h + 4 * inv) : h + 4 * inv;
+                  const dy = c.id === 'hormuz' ? -5 * inv : c.id === 'malacca' ? 11 * inv : 2.5 * inv;
+                  return (
+                    <text
+                      x={dx}
+                      y={dy}
+                      textAnchor={leftAligned ? 'end' : 'start'}
+                      fontSize={7.8 * inv}
+                      fill={night ? '#E8C675' : '#7C3E12'}
+                      stroke={labelHalo}
+                      strokeWidth={2 * inv}
+                      paintOrder="stroke"
+                      className="pointer-events-none select-none font-ui"
+                    >
+                      {c.name}
+                    </text>
+                  );
+                })()}
               </g>
             );
           })}

@@ -154,6 +154,7 @@ interface DisruptionDatum {
 interface HoverTipState {
   x: number;
   y: number;
+  maxX: number;
   title: string;
   lane?: string;
   meta?: string;
@@ -1701,7 +1702,8 @@ export default function GlobeMap({
         attributionControl: false,
       });
     } catch (err) {
-      setWebglError(err instanceof Error ? err.message : 'Unable to initialize WebGL map.');
+      const msg = err instanceof Error ? err.message : 'Unable to initialize WebGL map.';
+      queueMicrotask(() => setWebglError(msg));
       return;
     }
 
@@ -1822,12 +1824,14 @@ export default function GlobeMap({
       const layerId = feat.layer.id;
       map.getCanvas().style.cursor = 'pointer';
 
+      const maxX = (containerRef.current?.clientWidth ?? 600) - 240;
       if (layerId === LYR.clustersCircle) {
         const count = Number(p.point_count ?? 0);
         const alertCount = Number(p.alertCount ?? 0);
         setHoverTip({
           x: e.point.x,
           y: e.point.y,
+          maxX,
           title: `${count} freight assets`,
           lane: 'Click to zoom in & expand',
           meta: alertCount > 0 ? `${alertCount} with active alerts` : 'All nominal',
@@ -1840,6 +1844,7 @@ export default function GlobeMap({
         setHoverTip({
           x: e.point.x,
           y: e.point.y,
+          maxX,
           title: String(p.label ?? 'Freight asset'),
           lane: String(p.lane ?? ''),
           badge: String(p.provenance ?? 'REAL'),
@@ -1852,6 +1857,7 @@ export default function GlobeMap({
         setHoverTip({
           x: e.point.x,
           y: e.point.y,
+          maxX,
           title: String(p.label ?? 'Active alert'),
           lane: `Shipment ${shortRef(String(p.shipmentId ?? ''))}`,
           meta: `${String(p.severity ?? 'HIGH')} · Click to inspect`,
@@ -1866,6 +1872,7 @@ export default function GlobeMap({
         setHoverTip({
           x: e.point.x,
           y: e.point.y,
+          maxX,
           title: String(p.name ?? p.locode ?? (isWh ? 'Warehouse' : 'Port')),
           lane: isWh ? typeDesc || 'Inland warehouse / depot' : String(p.locode ?? ''),
           meta: isWh
@@ -1883,6 +1890,7 @@ export default function GlobeMap({
         setHoverTip({
           x: e.point.x,
           y: e.point.y,
+          maxX,
           title: String(p.name ?? 'Chokepoint'),
           lane: String(p.region ?? 'Maritime chokepoint'),
         });
@@ -1892,6 +1900,7 @@ export default function GlobeMap({
         setHoverTip({
           x: e.point.x,
           y: e.point.y,
+          maxX,
           title: String(p.label ?? 'Corridor'),
           badge: String(p.provenance ?? 'DERIVED'),
           meta: `${MODE_DISPLAY_META[mode].label} corridor · ${disrupted ? 'Delayed / Alert' : 'Nominal'}`,
@@ -2485,7 +2494,7 @@ export default function GlobeMap({
         <div
           className="absolute z-30 pointer-events-none rounded-[6px] border px-2.5 py-1.5 backdrop-blur-md max-w-[230px]"
           style={{
-            left: Math.min(hoverTip.x + 14, (containerRef.current?.clientWidth ?? 600) - 240),
+            left: Math.min(hoverTip.x + 14, hoverTip.maxX),
             top: Math.max(12, hoverTip.y - 12),
             backgroundColor: 'var(--surface-solid)',
             borderColor: hoverTip.accent ?? 'var(--border-strong)',

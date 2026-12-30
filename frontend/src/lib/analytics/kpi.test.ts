@@ -120,6 +120,51 @@ describe('deriveExposure', () => {
   it('reports unavailable on a null payload', () => {
     expect(deriveExposure(null).available).toBe(false)
   })
+
+  it('surfaces overdue unsettled exposure when upcoming window is zero', () => {
+    const k = deriveExposure(
+      {
+        ...finFixture,
+        month: {
+          ...finFixture.month,
+          shipments: 0,
+          undecided_pending_sla_est: 0,
+          undecided_pending_demurrage_est: 0,
+          undecided_total_pending_est: 0,
+          upcoming_shipments: 0,
+          upcoming_pending_est: 0,
+          overdue_unsettled_shipments: 3,
+          overdue_unsettled_pending_sla_est: 900,
+          overdue_unsettled_pending_demurrage_est: 300,
+          overdue_unsettled_pending_est: 1200,
+        },
+      },
+      'month',
+      100
+    )
+    expect(k.available).toBe(true)
+    expect(k.value).toBeCloseTo(120_000)
+    expect(k.detail).toBe('3 overdue unsettled')
+  })
+
+  it('combines upcoming and overdue unsettled exposure without losing detail', () => {
+    const k = deriveExposure(
+      {
+        ...finFixture,
+        month: {
+          ...finFixture.month,
+          upcoming_shipments: 4,
+          upcoming_pending_est: 1000,
+          overdue_unsettled_shipments: 2,
+          overdue_unsettled_pending_est: 500,
+        },
+      },
+      'month',
+      100
+    )
+    expect(k.value).toBeCloseTo(150_000)
+    expect(k.detail).toContain('overdue unsettled')
+  })
 })
 
 describe('deriveAtRisk', () => {

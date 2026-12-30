@@ -173,7 +173,9 @@ async def run(args):
                 route_deadline = order_date + timedelta(days=max(scheduled, 45))
                 
                 revenue = float(row["Order Item Total"])
-                shipping_cost = revenue * rng.uniform(0.08, 0.25)
+                # Provisional until legs are planned; overwritten via canonical
+                # calculate_freight_cost below so shipping_cost traces to legs.
+                shipping_cost = 0.0
                 weight = rng.uniform(8000, 18000)
                 volume = rng.uniform(20, 55)
                 
@@ -294,9 +296,24 @@ async def run(args):
                     skipped += 1
                     continue
                     
+                from nexafreight.services.disruption_detector import TONNES_PER_CONTAINER
+                from nexafreight.services.financial_engine import calculate_freight_cost
+
                 shipment.primary_transport_mode = TransportMode(itin.legs[0].mode)
                 order.shipping_mode = TransportMode(itin.legs[0].mode)
                 shipment.planned_departure = legs[0].planned_departure
+                weight_t = max(1, shipment.container_count or 1) * TONNES_PER_CONTAINER
+                order.shipping_cost = round(
+                    sum(
+                        calculate_freight_cost(
+                            leg.distance_km or 0.0,
+                            weight_t,
+                            str(leg.transport_mode),
+                        )
+                        for leg in legs
+                    ),
+                    2,
+                )
 
                 if target_mode == "DELAYED":
                     shipment.status = ShipmentStatus.DELAYED

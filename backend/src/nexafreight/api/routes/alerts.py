@@ -17,6 +17,7 @@ from fastapi import APIRouter, Body, Depends, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from nexafreight.api.routes.internal import verify_hmac_or_admin
 from nexafreight.database import get_db_session
@@ -77,11 +78,14 @@ def _alert_out(alert: Alert) -> AlertOut:
 
 
 async def _get_alert(session: AsyncSession, alert_id: str) -> Alert:
-    alert = await session.get(Alert, alert_id)
+    result = await session.execute(
+        select(Alert)
+        .options(selectinload(Alert.disruption))
+        .where(Alert.id == alert_id)
+    )
+    alert = result.scalar_one_or_none()
     if alert is None:
         raise ResourceNotFoundError("Alert", alert_id)
-    # Load relationship inside the greenlet
-    await session.refresh(alert, ["disruption"])
     return alert
 
 
@@ -101,7 +105,13 @@ async def list_alerts(
     if status:
         filters.append(Alert.status == status)
 
-    stmt = select(Alert).where(*filters).order_by(Alert.created_at.desc()).limit(limit)
+    stmt = (
+        select(Alert)
+        .options(selectinload(Alert.disruption))
+        .where(*filters)
+        .order_by(Alert.created_at.desc())
+        .limit(limit)
+    )
     result = await session.execute(stmt)
     alerts = list(result.scalars().all())
 
@@ -126,9 +136,6 @@ async def list_alerts(
         )
     ).one()
 
-    # touch disruption relationship within the greenlet
-    for alert in alerts:
-        await session.refresh(alert, ["disruption"])
     return AlertsResponse(
         alerts=[_alert_out(a) for a in alerts],
         total=int(total or 0),
@@ -243,9 +250,7 @@ async def acknowledge_alert(
     alert.acknowledged_by = ack_user.id
     alert.acknowledged_at = datetime.now(UTC)
     await session.commit()
-    # Re-load the disruption relation inside the greenlet (plain refresh would
-    # expire it and force a lazy load outside IO context).
-    await session.refresh(alert, ["disruption"])
+    alert = await _get_alert(session, alert_id)
     return _alert_out(alert)
 
 

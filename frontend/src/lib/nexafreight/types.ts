@@ -473,6 +473,14 @@ export interface WindowSlice {
   undecided_pending_sla_est: number
   undecided_pending_demurrage_est: number
   undecided_total_pending_est: number
+  upcoming_shipments?: number
+  upcoming_pending_sla_est?: number
+  upcoming_pending_demurrage_est?: number
+  upcoming_pending_est?: number
+  overdue_unsettled_shipments?: number
+  overdue_unsettled_pending_sla_est?: number
+  overdue_unsettled_pending_demurrage_est?: number
+  overdue_unsettled_pending_est?: number
 }
 
 export interface AnalyticsFinancialRow {

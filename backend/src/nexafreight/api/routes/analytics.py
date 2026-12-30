@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from nexafreight.core import params
+from nexafreight.core.constants import DEFAULT_USD_INR
 from nexafreight.database import get_db_session
 from nexafreight.dependencies import get_current_user
 from nexafreight.enums import AlertStatus, DisruptionStatus, OrderSlaStatus, Provenance, ShipmentStatus
@@ -121,22 +122,41 @@ def window_stats(
     now: datetime,
     window_days: float,
 ) -> WindowSliceOut:
-    """Roll aggregates whose earliest deadline falls inside the window.
+    """Roll aggregates into upcoming window + past-due unsettled backlog.
 
-    Membership is cumulative: a 12h-deadline order belongs to day AND week
-    AND month — the morning scorecard rolls up naturally.
+    Upcoming membership is cumulative: a 12h-deadline order belongs to day AND
+    week AND month — the morning scorecard rolls up naturally. Legacy top-level
+    fields (``shipments``, ``undecided_pending_*``) keep upcoming semantics for
+    backward compatibility, while ``overdue_unsettled_*`` surfaces undecided,
+    non-delivered shipments whose SLA deadline has already passed relative to
+    ``now`` (excluding rows already counted in ``upcoming`` so totals never
+    double-count).
     """
-    in_window = [
-        a
-        for a in aggregates
-        if any(
-            0 <= ((dl if dl.tzinfo is not None else dl.replace(tzinfo=UTC)) - now).total_seconds()
-            <= window_days * 86400.0
+    window_seconds = window_days * 86400.0
+    upcoming_ids: set[str] = set()
+    in_window: list[ShipmentFinancialAggregate] = []
+    overdue_unsettled: list[ShipmentFinancialAggregate] = []
+
+    for a in aggregates:
+        deltas = [
+            ((dl if dl.tzinfo is not None else dl.replace(tzinfo=UTC)) - now).total_seconds()
             for dl in a.deadlines
-        )
-    ]
-    slice_ = WindowSliceOut(period=window_days == 1.0 and "day" or (window_days == 7.0 and "week" or "month"))
+        ]
+        if any(0 <= d <= window_seconds for d in deltas):
+            in_window.append(a)
+            upcoming_ids.add(a.shipment_id)
+        elif (
+            not a.decided
+            and str(a.status).upper() not in ("DELIVERED", "CANCELLED")
+            and any(d < 0 for d in deltas)
+        ):
+            overdue_unsettled.append(a)
+
+    slice_ = WindowSliceOut(
+        period=window_days == 1.0 and "day" or (window_days == 7.0 and "week" or "month")
+    )
     slice_.shipments = len(in_window)
+    slice_.upcoming_shipments = len(in_window)
     for a in in_window:
         slice_.total_revenue += a.revenue_usd
         slice_.total_shipping_cost += a.shipping_cost_usd
@@ -147,6 +167,11 @@ def window_stats(
             slice_.undecided_pending_sla_est += a.pending_sla_est_usd
             slice_.undecided_pending_demurrage_est += a.pending_demurrage_est_usd
 
+    slice_.overdue_unsettled_shipments = len(overdue_unsettled)
+    for a in overdue_unsettled:
+        slice_.overdue_unsettled_pending_sla_est += a.pending_sla_est_usd
+        slice_.overdue_unsettled_pending_demurrage_est += a.pending_demurrage_est_usd
+
     # Light rounding for display stability
     for fld in (
         "total_revenue",
@@ -155,11 +180,19 @@ def window_stats(
         "undecided_revenue",
         "undecided_pending_sla_est",
         "undecided_pending_demurrage_est",
-        "undecided_total_pending_est",
+        "overdue_unsettled_pending_sla_est",
+        "overdue_unsettled_pending_demurrage_est",
     ):
         setattr(slice_, fld, round(getattr(slice_, fld), 2))
     slice_.undecided_total_pending_est = round(
         slice_.undecided_pending_sla_est + slice_.undecided_pending_demurrage_est, 2
+    )
+    slice_.upcoming_pending_sla_est = slice_.undecided_pending_sla_est
+    slice_.upcoming_pending_demurrage_est = slice_.undecided_pending_demurrage_est
+    slice_.upcoming_pending_est = slice_.undecided_total_pending_est
+    slice_.overdue_unsettled_pending_est = round(
+        slice_.overdue_unsettled_pending_sla_est + slice_.overdue_unsettled_pending_demurrage_est,
+        2,
     )
     return slice_
 
@@ -215,7 +248,7 @@ def _pending_exposure(
             extra_days=dwell_days,
             free_days=free_days,
             daily_rate=params.get_float("demurrage.rate_inr_per_box_day", 5500.0)
-            / params.get_float("fx.usd_inr", 95.8),
+            / params.get_float("fx.usd_inr", DEFAULT_USD_INR),
         ) * max(1, shipment.container_count)
     # Realized: penalties + demurrage already accounted
     realized = sla_total + demurrage
