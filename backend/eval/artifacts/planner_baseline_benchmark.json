@@ -4,9 +4,9 @@
     "beats_fastest": 40,
     "beats_greenest": 40,
     "distinct_top_rankings": 9,
-    "mean_composite_critical": 0.931002,
-    "mean_composite_standard": 0.940662,
-    "mean_composite_economy": 0.961065
+    "mean_composite_critical": 0.938407,
+    "mean_composite_standard": 0.94572,
+    "mean_composite_economy": 0.964353
   },
   "corpus_size": 40,
   "seeds": [
@@ -75,5 +75,5 @@
     }
   },
   "review_spec": "EVALUATION_REVIEW 2.4",
-  "timestamp": "2026-12-30T16:54:50.185833+00:00"
+  "timestamp": "2026-12-30T17:12:59.382084+00:00"
 }

@@ -172,13 +172,13 @@ ml_baselines_dataco:
 road_co2_ef_g_per_tkm:
   value: 62.0
   unit: g CO2 per tonne-km
-  basis: "declared: GLEC v3 default intensity factor (constants.py & parameter_empirical); see eval/co2_basis.md"
+  basis: "declared TTW basis: GLEC v3 default intensity factor (constants.py & parameter_empirical); see eval/co2_basis.md"
   check: {abs: 0.5}
 
 rail_co2_ef_g_per_tkm:
   value: 28.0
   unit: g CO2 per tonne-km
-  basis: "declared: GLEC v3 electric/diesel mixed freight average (constants.py & parameter_empirical); see eval/co2_basis.md"
+  basis: "declared TTW basis: GLEC v3 electric/diesel mixed freight average (constants.py & parameter_empirical); see eval/co2_basis.md"
   check: {abs: 0.5}
 
 air_co2_ef_g_per_tkm:

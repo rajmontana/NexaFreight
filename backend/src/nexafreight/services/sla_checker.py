@@ -131,10 +131,22 @@ def _predicted_p85(shipment: Shipment, order: Order, session: AsyncSession) -> d
         if deadline and deadline.tzinfo is None:
             deadline = deadline.replace(tzinfo=UTC)
 
-        scheduled_days = max(
-            1.0,
-            ((deadline - order_date).total_seconds() / 86400.0) if deadline else 15.0,
-        )
+        if base_eta is not None and base_eta.tzinfo is None:
+            base_eta = base_eta.replace(tzinfo=UTC)
+
+        # Anchor residual model on current planned/revised transit time when known
+        # rather than sla_deadline (using deadline + positive p85 residual would
+        # falsely mark every in-transit order LATE regardless of actual ETA).
+        if base_eta is not None:
+            scheduled_days = max(
+                1.0,
+                (base_eta - order_date).total_seconds() / 86400.0,
+            )
+        else:
+            scheduled_days = max(
+                1.0,
+                ((deadline - order_date).total_seconds() / 86400.0) if deadline else 15.0,
+            )
 
         features = {
             "shipping_mode": str(shipment.primary_transport_mode),
@@ -174,7 +186,15 @@ async def check_all_in_transit(
     now = now or datetime.now(UTC)
 
     result = await session.execute(
-        select(Shipment).where(
+        select(Shipment)
+        .options(
+            selectinload(Shipment.legs),
+            selectinload(Shipment.orders).selectinload(Order.items),
+            selectinload(Shipment.alerts),
+            selectinload(Shipment.origin),
+            selectinload(Shipment.destination),
+        )
+        .where(
             Shipment.status.in_([ShipmentStatus.IN_TRANSIT, ShipmentStatus.DELAYED])
         )
     )
@@ -185,7 +205,6 @@ async def check_all_in_transit(
     checked = 0
 
     for shipment in shipments:
-        await session.refresh(shipment, ["legs", "orders", "alerts"])
         late = False
         for order in shipment.orders:
             p85 = _predicted_p85(shipment, order, session)

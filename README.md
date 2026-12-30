@@ -27,7 +27,7 @@ Every API response and UI card carries an explicit provenance chip so measured r
 | Layer | Provenance | Ground Truth / Source |
 | :--- | :---: | :--- |
 | Ports (`17`), warehouses/ICDs (`27`), corridors (`39`) | `REAL` / `DERIVED` | UN/LOCODE coordinates, Indian corridor topology, `searoute` maritime distances |
-| Red Sea → Cape diversion drill | `DERIVED` | `searoute` measured (`1.70×` distance / `+199h` Nhava Sheva–Rotterdam; UNCTAD band `+40–70%`) |
+| Red Sea → Cape diversion drill | `DERIVED` | `searoute` measured (artifact `1.70×` / `+199h`, live drill `1.71×` / `+202h` Nhava Sheva–Rotterdam; UNCTAD band `+40–70%`) |
 | FX (`fx.usd_inr = 95.8`), freight, demurrage, SLA LD | `CALIBRATED` | Single shared constant (`DEFAULT_USD_INR`), `backend/eval/references.yaml` (ECB 2026-09-27, JNPT, DPIIT-NCAER, Indian LD norms) |
 | CO₂ emission factors (`SEA 8`, `RAIL 28`, `ROAD 62`, `AIR 602` g/t-km) | `CALIBRATED` | Explicitly declared **`TTW`** basis (`CO2_EMISSION_BASIS = "TTW"`); see [backend/eval/co2_basis.md](backend/eval/co2_basis.md) |
 | ETA quantile bands (`LANE_QUANTILES_TABLE`) | `DERIVED` | Empirical DataCo mode offsets (`AIR [1,1,1]`, `RAIL [0,2,4]`, `SEA [-2,0,2]` days; `ROAD [0,1,2]` heuristic) |

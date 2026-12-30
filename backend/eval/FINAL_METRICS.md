@@ -81,7 +81,7 @@ Emissions factors are explicitly declared on a **tank-to-wheel (TTW)** basis (`C
 
 | Suite / Check | Passing | Failing / xfail | Notes |
 | :--- | :--- | :--- | :--- |
-| **Backend Pytest** | **958 passed** | **5 xfailed** | 5 Pareto frontier benchmarks (ALG-01), 0 failures |
+| **Backend Pytest** | **963 passed** | **5 xfailed** | 5 Pareto frontier benchmarks (ALG-01), 0 failures |
 | **Backend Postgres Integration** | **179 passed** | **0 failed** | Full integration suite on PostgreSQL 16 (CI gate; not re-run locally) |
 | **Frontend Vitest** | **281 passed** | **0 failed** | 27 test files (map, hub icons, KPIs, security, SSE) |
 | **Frontend Build** | **10 pages compiled** | **0 errors** | Next.js production webpack build verified |

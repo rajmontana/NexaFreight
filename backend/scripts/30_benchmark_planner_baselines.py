@@ -121,7 +121,8 @@ def main():
     critical_weights = _load_weights("CRITICAL")
     economy_weights = _load_weights("ECONOMY")
 
-    num_queries = 40
+    attempted_queries = 40
+    valid_queries = 0
     wins_cheapest = 0
     wins_fastest = 0
     wins_greenest = 0
@@ -133,7 +134,7 @@ def main():
 
     import copy
 
-    for i in range(num_queries):
+    for i in range(attempted_queries):
         seed = 1000 + i
         nodes, edges_by_from, schedules_by_edge, transshipments = make_random_graph(seed, random.randint(6, 10))
         origin = 0
@@ -153,8 +154,8 @@ def main():
             itins.append(itin)
 
         if not itins:
-            num_queries -= 1
             continue
+        valid_queries += 1
 
         # Score cloned itineraries while preserving original index identity
         def _score_indexed(weights):
@@ -192,17 +193,17 @@ def main():
         if std_best >= greenest_score:
             wins_greenest += 1
 
-    if num_queries == 0:
+    if valid_queries == 0:
         log.error("No successful queries")
         sys.exit(1)
 
-    pct_cheap = (wins_cheapest / num_queries) * 100
-    pct_fast = (wins_fastest / num_queries) * 100
-    pct_green = (wins_greenest / num_queries) * 100
+    pct_cheap = (wins_cheapest / valid_queries) * 100
+    pct_fast = (wins_fastest / valid_queries) * 100
+    pct_green = (wins_greenest / valid_queries) * 100
 
-    mean_crit = sum_crit / num_queries
-    mean_std = sum_std / num_queries
-    mean_econ = sum_econ / num_queries
+    mean_crit = sum_crit / valid_queries
+    mean_std = sum_std / valid_queries
+    mean_econ = sum_econ / valid_queries
 
     if pct_cheap >= 95 and pct_fast >= 95 and pct_green >= 95:
         verdict = "OK"
@@ -211,10 +212,10 @@ def main():
     else:
         verdict = "MIXED"
 
-    print(f"REPORT > PLANNER beats cheapest: {wins_cheapest}/{num_queries} ({pct_cheap:.1f}%)")
-    print(f"REPORT > PLANNER beats fastest: {wins_fastest}/{num_queries} ({pct_fast:.1f}%)")
-    print(f"REPORT > PLANNER beats greenest: {wins_greenest}/{num_queries} ({pct_green:.1f}%)")
-    print(f"REPORT > PLANNER distinct top-1 across profiles: {distinct_top_rankings}/{num_queries}")
+    print(f"REPORT > PLANNER beats cheapest: {wins_cheapest}/{valid_queries} ({pct_cheap:.1f}%)")
+    print(f"REPORT > PLANNER beats fastest: {wins_fastest}/{valid_queries} ({pct_fast:.1f}%)")
+    print(f"REPORT > PLANNER beats greenest: {wins_greenest}/{valid_queries} ({pct_green:.1f}%)")
+    print(f"REPORT > PLANNER distinct top-1 across profiles: {distinct_top_rankings}/{valid_queries}")
     print(f"REPORT > PLANNER mean composite: CRITICAL {mean_crit:.4f} STANDARD {mean_std:.4f} ECONOMY {mean_econ:.4f}")
     print(f"REPORT > PLANNER VERDICT: {verdict}")
 
@@ -228,8 +229,8 @@ def main():
             "mean_composite_standard": round(mean_std, 6),
             "mean_composite_economy": round(mean_econ, 6),
         },
-        "corpus_size": num_queries,
-        "seeds": list(range(1000, 1000 + 40)),
+        "corpus_size": valid_queries,
+        "seeds": list(range(1000, 1000 + attempted_queries)),
         "weights_used": {
             "STANDARD": standard_weights,
             "CRITICAL": critical_weights,
@@ -241,7 +242,7 @@ def main():
 
     out_path = Path(__file__).resolve().parent.parent / "eval" / "artifacts" / "planner_baseline_benchmark.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(out_path, "w") as f:
+    with open(out_path, "w", encoding="utf-8") as f:
         json.dump(artifact, f, indent=2)
 
 if __name__ == "__main__":

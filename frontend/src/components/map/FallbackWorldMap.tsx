@@ -199,12 +199,14 @@ export default function FallbackWorldMap({
     setView({ cx, cy, scale });
   }
 
-  const [prevFocusTarget, setPrevFocusTarget] = useState(focusTarget);
-  if (focusTarget !== prevFocusTarget) {
-    setPrevFocusTarget(focusTarget);
-    if (focusTarget?.shipmentId) {
+  const [appliedFocusTarget, setAppliedFocusTarget] = useState<typeof focusTarget>(undefined);
+  if (focusTarget !== appliedFocusTarget) {
+    if (!focusTarget?.shipmentId) {
+      setAppliedFocusTarget(focusTarget);
+    } else {
       const asset = assets.find((a) => a.shipmentId === focusTarget.shipmentId);
       if (asset) {
+        setAppliedFocusTarget(focusTarget);
         const [cx, cy] = project(asset.lng, asset.lat);
         setView((prev) => ({ cx, cy, scale: Math.max(prev.scale, 3.0) }));
       }

@@ -150,3 +150,102 @@ def test_freight_cost_derivation_is_linear_and_finite() -> None:
     assert road == pytest.approx(FREIGHT_RATE_PER_T_KM["ROAD"] * 14_000.0)
     assert air == pytest.approx(FREIGHT_RATE_PER_T_KM["AIR"] * 14_000.0)
     assert sea < rail < road < air
+
+
+@pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf")])
+def test_financial_engine_rejects_non_finite_inputs(bad_val: float) -> None:
+    """Canonical financial calculations must reject NaN/Inf rather than coerce silently."""
+    from nexafreight.services.financial_engine import (
+        calculate_carbon_cost,
+        calculate_co2_cost,
+        calculate_co2_kg,
+        calculate_demurrage,
+        calculate_freight_cost,
+        calculate_sla_penalty,
+        calculate_sla_penalty_weekly,
+    )
+
+    with pytest.raises(ValueError):
+        calculate_freight_cost(bad_val, 14.0, "SEA")
+    with pytest.raises(ValueError):
+        calculate_co2_kg(100.0, bad_val, "ROAD")
+    with pytest.raises(ValueError):
+        calculate_co2_cost(bad_val)
+    with pytest.raises(ValueError):
+        calculate_carbon_cost(10.0, cost_per_kg=bad_val)
+    with pytest.raises(ValueError):
+        calculate_sla_penalty(bad_val, 0.05, 2)
+    with pytest.raises(ValueError):
+        calculate_sla_penalty_weekly(1000.0, bad_val, 7)
+    with pytest.raises(ValueError):
+        calculate_demurrage(10, 4, bad_val)
+
+
+def test_window_stats_rejects_non_finite_aggregates() -> None:
+    """window_stats must raise ValueError instead of rounding NaN/Inf into JSON."""
+    from nexafreight.api.routes.analytics import ShipmentFinancialAggregate, window_stats
+
+    now = datetime.now(UTC)
+    bad = ShipmentFinancialAggregate(
+        shipment_id="bad-1",
+        mode="SEA",
+        status="IN_TRANSIT",
+        revenue_usd=1000.0,
+        shipping_cost_usd=100.0,
+        decided=False,
+        realized_cost_usd=0.0,
+        pending_sla_est_usd=float("nan"),
+        pending_demurrage_est_usd=0.0,
+        deadlines=[now],
+    )
+    with pytest.raises(ValueError, match="Non-finite"):
+        window_stats([bad], now=now, window_days=30.0)
+
+
+async def test_sla_checker_eager_loads_without_n_plus_one(
+    db_session: AsyncSession,
+    make_shipment,
+    make_order,
+    make_leg,
+    caplog,
+) -> None:
+    """check_all_in_transit must selectinload all accessed relations without MissingGreenlet or N+1."""
+    from datetime import timedelta
+
+    from nexafreight.services.sla_checker import check_all_in_transit
+
+    now = datetime.now(UTC)
+    for i in range(5):
+        s = await make_shipment(status="IN_TRANSIT")
+        await make_leg(
+            shipment_id=s.id,
+            planned_departure=now - timedelta(days=2),
+            planned_arrival=now + timedelta(days=2),
+        )
+        await make_order(
+            order_number=f"ORD-SLA-EAGER-{i}",
+            shipment=s,
+            sla_deadline=now + timedelta(days=6),
+        )
+    await db_session.commit()
+
+    sync_engine = db_session.bind.sync_engine if hasattr(db_session.bind, "sync_engine") else db_session.bind
+    statements: list[str] = []
+
+    def _capture(_conn, _cursor, statement, _params, _ctx, _executemany):
+        statements.append(statement)
+
+    event.listen(sync_engine, "before_cursor_execute", _capture)
+    try:
+        summary = await check_all_in_transit(db_session, now=now)
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", _capture)
+
+    assert summary["orders_checked"] == 5
+    assert not any("MissingGreenlet" in r.message for r in caplog.records)
+    legs_selects = [s for s in statements if "FROM legs" in s]
+    orders_selects = [s for s in statements if "FROM orders" in s]
+    alerts_selects = [s for s in statements if "FROM alerts" in s]
+    assert len(legs_selects) == 1, f"Expected 1 eager legs SELECT, got {len(legs_selects)}"
+    assert len(orders_selects) == 1, f"Expected 1 eager orders SELECT, got {len(orders_selects)}"
+    assert len(alerts_selects) == 1, f"Expected 1 eager alerts SELECT, got {len(alerts_selects)}"

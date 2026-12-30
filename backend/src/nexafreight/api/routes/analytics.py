@@ -133,18 +133,27 @@ def window_stats(
     double-count).
     """
     window_seconds = window_days * 86400.0
-    upcoming_ids: set[str] = set()
     in_window: list[ShipmentFinancialAggregate] = []
     overdue_unsettled: list[ShipmentFinancialAggregate] = []
 
     for a in aggregates:
+        for field_name, val in (
+            ("revenue_usd", a.revenue_usd),
+            ("shipping_cost_usd", a.shipping_cost_usd),
+            ("realized_cost_usd", a.realized_cost_usd),
+            ("pending_sla_est_usd", a.pending_sla_est_usd),
+            ("pending_demurrage_est_usd", a.pending_demurrage_est_usd),
+        ):
+            if not math.isfinite(val):
+                raise ValueError(
+                    f"Non-finite aggregate value {field_name}={val!r} for shipment {a.shipment_id}"
+                )
         deltas = [
             ((dl if dl.tzinfo is not None else dl.replace(tzinfo=UTC)) - now).total_seconds()
             for dl in a.deadlines
         ]
         if any(0 <= d <= window_seconds for d in deltas):
             in_window.append(a)
-            upcoming_ids.add(a.shipment_id)
         elif (
             not a.decided
             and str(a.status).upper() not in ("DELIVERED", "CANCELLED")

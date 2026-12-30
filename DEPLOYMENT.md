@@ -3,7 +3,7 @@
 
 [![Live Control Tower](https://img.shields.io/badge/Production-Live%20Control%20Tower-00C853?style=for-the-badge&logo=vercel&logoColor=white)](https://nexafreight.vercel.app/)
 [![GitHub Repository](https://img.shields.io/badge/GitHub-Repository-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/rajmontana/NexaFreight)
-[![Quality Gate](https://img.shields.io/badge/Automated%20Tests-1%2C103%20Passed%20(100%25)-brightgreen?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/rajmontana/NexaFreight)
+[![Quality Gate](https://img.shields.io/badge/Automated%20Tests-1%2C244%20Passed%20(100%25)-brightgreen?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/rajmontana/NexaFreight)
 [![Backend Engine](https://img.shields.io/badge/Backend-FastAPI%20%7C%20AnyIO-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Frontend UI](https://img.shields.io/badge/Frontend-Next.js%2016.4%20%7C%20React%2019-black?style=for-the-badge&logo=next.js&logoColor=white)](https://nextjs.org/)
 [![Database](https://img.shields.io/badge/Database-PostgreSQL%2016%20%7C%20Supabase-3ECF8E?style=flat-square&logo=supabase&logoColor=white)](https://supabase.com/)
@@ -25,8 +25,8 @@ This document establishes the **unified, non-repudiable engineering runbook** fo
   - **Sanat Kumar Maurya (Systems Auditor & Project Manager):** *Technical Systems Audit (22 findings closed), WORM Immutability Triggers (P0001), ADRs (161 tests)*
 - **Public Source Code Repository:** [`https://github.com/rajmontana/NexaFreight`](https://github.com/rajmontana/NexaFreight)
 - **Production Cloud Deployment:** [`https://nexafreight.vercel.app/`](https://nexafreight.vercel.app/)
-- **Audited Working Branches:** `main` / `hardening-final` (Verified Commits: `2e05a2b` / `a9477f1`)
-- **Total Automated Quality Gate:** **1,103 Automated Tests Verified** (884 Backend Pytest + 219 Frontend Vitest + Docker Non-Root UID 10001 + Gitleaks Secret Clean)
+- **Branch:** `main` (release prep on `feat/seal-portfolio-ready`)
+- **Total Automated Quality Gate:** **1,244 Automated Tests Verified** (963 Backend Pytest + 5 xfailed + 281 Frontend Vitest + Docker Non-Root UID 10001)
 
 ---
 
@@ -42,7 +42,7 @@ This document establishes the **unified, non-repudiable engineering runbook** fo
    - [Step 5: Database Migrations & Immutability Trigger Setup](#step-5-database-migrations--immutability-trigger-setup)
    - [Step 6: User Bootstrapping & Operational Fleet Seeding](#step-6-user-bootstrapping--operational-fleet-seeding)
    - [Step 7: Frontend Environment Setup](#step-7-frontend-environment-setup)
-   - [Step 8: Automated Quality Gates Execution (1,103 Tests)](#step-8-automated-quality-gates-execution-1103-tests)
+   - [Step 8: Automated Quality Gates Execution (1,244 Tests)](#step-8-automated-quality-gates-execution-1244-tests)
    - [Step 9: Running Specialized Empirical & Security Drills](#step-9-running-specialized-empirical--security-drills)
    - [Step 10: Starting Local Servers & Interactive Exploration](#step-10-starting-local-servers--interactive-exploration)
    - [Step 11: 6-Step Operational Demonstration ("Golden Path")](#step-11-6-step-operational-demonstration-golden-path)
@@ -128,9 +128,7 @@ git clone https://github.com/rajmontana/NexaFreight.git
 cd NexaFreight
 
 # Checkout the audited hardening branch
-git checkout hardening-final
-
-# Verify current git commit (Audited Head: 2e05a2b / a9477f1)
+git checkout main
 git log -1 --oneline
 ```
 
@@ -304,23 +302,23 @@ NEXT_PUBLIC_USD_INR=95.8
 
 ---
 
-### Step 8: Automated Quality Gates Execution (1,103 Tests)
+### Step 8: Automated Quality Gates Execution (1,244 Tests)
 
 Execute the complete multi-tier automated test suite:
 
-#### 1. Backend Pytest Suite (884 Passed, 5 Xfailed):
+#### 1. Backend Pytest Suite (963 Passed, 5 Xfailed):
 ```bash
 # In backend/ terminal:
 pytest -v --tb=short
 ```
-*Pass Criteria:* 884 passed, 5 xfailed (known limitation ALG-01: branch-and-bound heuristic pruning), 0 failed. Runtime: ~115 seconds.
+*Pass Criteria:* 963 passed, 5 xfailed (known limitation ALG-01: branch-and-bound heuristic pruning), 0 failed.
 
-#### 2. Frontend Vitest Suite (219 Passed):
+#### 2. Frontend Vitest Suite (281 Passed):
 ```bash
 # In frontend/ terminal:
 npm test -- --run
 ```
-*Pass Criteria:* 219 tests passed across 18 test files, 0 failed.
+*Pass Criteria:* 281 tests passed across 27 test files, 0 failed.
 
 #### 3. TypeScript Typecheck & Production Build Verification:
 ```bash
@@ -371,10 +369,10 @@ npm run dev
 
 ### Step 11: 6-Step Operational Demonstration ("Golden Path")
 
-1. **Login:** Browse to `http://localhost:3000`. Log in with `operator@nexafreight.local` / `Operator@123`.
+1. **Login:** Browse to `http://localhost:3000`. Log in with `operator@nexafreight.local` / `password123` (or your configured `SEED_PASSWORD`).
 2. **Tactical Fleet Command:** Explore the interactive 3D tactical globe. Observe 2,740 concurrent maritime and highway entities streaming via Server-Sent Events (SSE) with `[REAL]`, `[REPLAYED]`, and `[SIMULATED]` provenance badges.
 3. **Disruption Review:** Open **Disruption Desk** (`/alerts`). Observe the active disruption: *Red Sea / Bab-el-Mandeb Strait Closure*.
-4. **Impact Assessment:** Inspect flagged at-risk shipment `SH-INJNP-NLRTM-001`. Review the LightGBM ML delay risk score (84.2%) and estimated $28,400+ demurrage risk.
+4. **Impact Assessment:** Inspect flagged at-risk shipment `SH-INJNP-NLRTM-001`. Review its derived ETA/delay risk posture (note: offline DataCo delay classifier recovers the synthetic service-class schedule rule with zero lift over `scheduled_shipping_days` alone; see `backend/eval/FINAL_METRICS.md`) and estimated demurrage exposure.
 5. **3-Way Trade-Off Matrix:** Open the **Disruption Recovery Drawer**:
    - *Option 1 (Accept Delay):* +48h local delay; $4,200 demurrage.
    - *Option 2 (Port Divert):* Maritime detour via Cape of Good Hope (+198.8h transit).
@@ -502,7 +500,7 @@ NexaFreight uses bounded in-memory ring buffers and caches in the backend proces
 2. Configure settings:
    - **Name:** `nexafreight-backend`
    - **Region:** `Singapore`
-   - **Branch:** `main` or `hardening-final`
+   - **Branch:** `main`
    - **Root Directory:** `backend`
    - **Runtime:** `Docker`
    - **Dockerfile Path:** `../docker/Dockerfile.backend`
@@ -596,7 +594,7 @@ curl -I "https://nexafreight-backend.onrender.com/api/map/positions/stream?ticke
 
 ## 8. Formal Document Sign-Off & Endorsement
 
-This unified guide has been physically verified against the production codebase on branch `hardening-final` (commit `2e05a2b`). All reproduction steps, commands, benchmark protocols, and cloud configurations reflect verified and tested software.
+This unified guide reflects the verified codebase on `main` (sealed release prep on `feat/seal-portfolio-ready`). Reproduction steps, commands, benchmark protocols, and cloud configurations align with the automated verification suites.
 
 **Lead Systems Architect & Project Lead:** **Raj Kumar Merugu** (`rajmontana`)  
 **Department of Mechanical Engineering, MNNIT Allahabad**  

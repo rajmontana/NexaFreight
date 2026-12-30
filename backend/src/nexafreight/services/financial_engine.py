@@ -135,6 +135,11 @@ class PnLSnapshot:
     warnings: list[str] = field(default_factory=list)
 
 
+def _require_finite(name: str, value: float) -> None:
+    if not math.isfinite(value):
+        raise ValueError(f"Non-finite value for {name}: {value!r}")
+
+
 # ---------------------------------------------------------------------------
 # SLA penalty
 # ---------------------------------------------------------------------------
@@ -166,6 +171,9 @@ def calculate_sla_penalty(
         Decision paths now use calculate_sla_penalty_weekly (LD norms). This
         per-day variant remains for backward compatibility only.
     """
+    _require_finite("revenue", revenue)
+    _require_finite("penalty_pct", penalty_pct)
+    _require_finite("cap_pct", cap_pct)
     if days_late <= 0:
         return 0.0
     uncapped = revenue * penalty_pct * days_late
@@ -192,6 +200,9 @@ def calculate_sla_penalty_weekly(
         weeks_late = ceil(days_late / 7)
         min(revenue * pct_per_week * weeks_late, revenue * cap_pct)
     """
+    _require_finite("revenue", revenue)
+    _require_finite("pct_per_week", pct_per_week)
+    _require_finite("cap_pct", cap_pct)
     if days_late <= 0:
         return 0.0
     weeks_late = math.ceil(days_late / 7)
@@ -228,6 +239,8 @@ def calculate_demurrage(
         tier1 = min(billable, tier1_days) * daily_rate
         tier2 = max(0, billable - tier1_days) * daily_rate * tier2_multiplier
     """
+    _require_finite("daily_rate", daily_rate)
+    _require_finite("tier2_multiplier", tier2_multiplier)
     if extra_days <= free_days:
         return 0.0
     billable = extra_days - free_days
@@ -252,6 +265,8 @@ def calculate_freight_cost(
     assumptions (see module docstring) — good enough to rank options,
     not a quote engine.
     """
+    _require_finite("distance_km", distance_km)
+    _require_finite("weight_tonnes", weight_tonnes)
     rate = FREIGHT_RATE_PER_T_KM.get(str(mode), FREIGHT_RATE_PER_T_KM["SEA"])
     return rate * distance_km * weight_tonnes
 
@@ -262,12 +277,15 @@ def calculate_co2_kg(
     mode: str | TransportMode,
 ) -> float:
     """CO2 emissions in kg for one leg (g/t-km factor × km × t ÷ 1000)."""
+    _require_finite("distance_km", distance_km)
+    _require_finite("weight_tonnes", weight_tonnes)
     factor = CO2_G_PER_T_KM.get(str(mode), CO2_G_PER_T_KM["SEA"])
     return factor * distance_km * weight_tonnes / 1000.0
 
 
 def calculate_co2_cost(co2_kg: float) -> float:
     """Carbon cost (or savings when negative) at $0.08/kg."""
+    _require_finite("co2_kg", co2_kg)
     return co2_kg * CARBON_COST_PER_KG
 
 
@@ -277,6 +295,8 @@ def calculate_carbon_cost(co2_delta_kg: float, cost_per_kg: float = CARBON_COST_
     Negative deltas (improvement) return a negative cost — kept so net
     impact comparisons across options stay properly signed.
     """
+    _require_finite("co2_delta_kg", co2_delta_kg)
+    _require_finite("cost_per_kg", cost_per_kg)
     return co2_delta_kg * cost_per_kg
 
 
