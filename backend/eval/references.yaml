@@ -163,23 +163,26 @@ portwatch_dwell_p90_days:
 ml_baselines_dataco:
   comment: "Committed-model metrics on the DataCo test split (reproduced in-repo)"
   delay_classifier:
-    accuracy: 0.7313
-    precision: 0.7911
-    brier: 0.2326
+    roc_auc: 0.7317
+    pr_auc: 0.7949
+    brier: 0.1964
   grouped_quantile_baseline_p85_pinball: 0.2080
   eta_sea_inclusive_test_pinball: {p10: 0.1685, p50: 0.5054, p85: 0.2562}
 
 road_co2_ef_g_per_tkm:
   value: 62.0
   unit: g CO2 per tonne-km
-  basis: "declared: TTW-equivalent modeled mid; see eval/co2_basis.md"
+  basis: "declared: GLEC v3 default intensity factor (constants.py & parameter_empirical); see eval/co2_basis.md"
+  check: {abs: 0.5}
 
 rail_co2_ef_g_per_tkm:
-  value: 22.0
+  value: 28.0
   unit: g CO2 per tonne-km
-  basis: "declared: TTW-equivalent modeled mid; see eval/co2_basis.md"
+  basis: "declared: GLEC v3 electric/diesel mixed freight average (constants.py & parameter_empirical); see eval/co2_basis.md"
+  check: {abs: 0.5}
 
 air_co2_ef_g_per_tkm:
-  value: 500.0
+  value: 602.0
   unit: g CO2 per tonne-km
-  basis: "declared: TTW-equivalent modeled mid; see eval/co2_basis.md"
+  basis: "declared: GLEC v3 dedicated freighter/air cargo average (constants.py & parameter_empirical); see eval/co2_basis.md"
+  check: {abs: 1.0}

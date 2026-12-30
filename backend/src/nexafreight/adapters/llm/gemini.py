@@ -15,14 +15,26 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 CANDIDATE_GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+]
+_DEPRECATED_GEMINI_ALIASES = frozenset({
+    "gemini-1.5-flash",
+    "gemini-1.5-flash-latest",
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
-]
-_DEPRECATED_GEMINI_ALIASES = frozenset({"gemini-1.5-flash", "gemini-1.5-flash-latest"})
+})
 
 TModel = TypeVar("TModel", bound=BaseModel)
+
+
+def _normalize_gemini_model(raw: str | None, fallback: str) -> str:
+    candidate = (raw or fallback).strip()
+    if not candidate or candidate in _DEPRECATED_GEMINI_ALIASES:
+        return fallback
+    return candidate
 
 
 class GeminiAdapter:
@@ -39,11 +51,14 @@ class GeminiAdapter:
     ) -> None:
         """Create adapter from explicit or environment config; client created lazily."""
         self._api_key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
-        raw_model = (model_name or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
-        self._model_name = (
-            DEFAULT_GEMINI_MODEL if raw_model in _DEPRECATED_GEMINI_ALIASES else raw_model
+        self._model_name = _normalize_gemini_model(
+            model_name or os.getenv("GEMINI_MODEL"),
+            DEFAULT_GEMINI_MODEL,
         )
-        self._fallback_model = (fallback_model or CANDIDATE_GEMINI_MODELS[-1]).strip()
+        self._fallback_model = _normalize_gemini_model(
+            fallback_model or os.getenv("GEMINI_FALLBACK_MODEL"),
+            CANDIDATE_GEMINI_MODELS[-1],
+        )
         self._client: Any = None
 
     @property
@@ -97,7 +112,7 @@ class GeminiAdapter:
                         contents=prompt,
                         config=config,
                     ),
-                    timeout=6.0,
+                    timeout=30.0,
                 )
                 text = getattr(response, "text", None)
                 if text:
@@ -144,7 +159,7 @@ class GeminiAdapter:
                         contents=prompt,
                         config=config,
                     ),
-                    timeout=6.0,
+                    timeout=30.0,
                 )
                 parsed = getattr(response, "parsed", None)
                 if isinstance(parsed, response_schema):

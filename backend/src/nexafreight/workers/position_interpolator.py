@@ -113,13 +113,15 @@ _position_cache: dict[str, AssetPosition] = {}
 #: Cached list of active legs to prevent hitting PostgreSQL every 30s in serverless mode.
 _cached_active_legs: list[_LegData] = []
 _active_legs_cached_at: float = 0.0
-_ACTIVE_LEGS_CACHE_TTL_S: float = 300.0  # 5-minute cache so Neon Postgres can scale to 0
+_active_legs_loaded: bool = False
+_ACTIVE_LEGS_CACHE_TTL_S: float = 300.0  # 5-minute cache so serverless Postgres stays idle
 
 
 def invalidate_active_legs_cache() -> None:
     """Invalidate cached legs to force a fresh DB query on next run."""
-    global _active_legs_cached_at
+    global _active_legs_cached_at, _active_legs_loaded
     _active_legs_cached_at = 0.0
+    _active_legs_loaded = False
 
 
 
@@ -669,15 +671,22 @@ async def _run_interpolation_job(session: AsyncSession | None = None) -> None:
         or bool(os.environ.get('PYTEST_CURRENT_TEST'))
     )
 
+    cache_fresh = (
+        _active_legs_loaded
+        and (now_m - _active_legs_cached_at < _ACTIVE_LEGS_CACHE_TTL_S)
+    )
     need_db = (
         in_test
         or settings.enable_position_db_persistence
         or session is not None
-        or (now_m - _active_legs_cached_at >= _ACTIVE_LEGS_CACHE_TTL_S)
-        or not _cached_active_legs
+        or not cache_fresh
     )
 
-    if not need_db and _cached_active_legs:
+    if not need_db:
+        if not _cached_active_legs:
+            logger.debug("Using cached empty active legs list; skipping DB query.")
+            return
+
         for leg in _cached_active_legs:
             legs_processed += 1
             try:
@@ -696,14 +705,16 @@ async def _run_interpolation_job(session: AsyncSession | None = None) -> None:
         nonlocal positions_written, legs_processed
         # ── Step 1: Query active legs ──────────────────────────────────
         legs = await _query_active_legs(sess)
-        global _cached_active_legs, _active_legs_cached_at
+        global _cached_active_legs, _active_legs_cached_at, _active_legs_loaded
         _cached_active_legs = legs
         _active_legs_cached_at = time.monotonic()
+        _active_legs_loaded = True
 
         if not legs:
             logger.debug("No active ROAD/AIR legs found; skipping job run.")
-            await _cleanup_stale_positions(sess, now)
-            await sess.commit()
+            if settings.enable_position_db_persistence or in_test:
+                await _cleanup_stale_positions(sess, now)
+                await sess.commit()
             return
 
         # ── Step 2: Interpolate positions for all legs ─────────────────
@@ -719,7 +730,6 @@ async def _run_interpolation_job(session: AsyncSession | None = None) -> None:
                 logger.warning("Error interpolating leg %d: %s", leg.leg_id, leg_exc)
 
         # ── Step 3: Batch write / update in-memory cache ─────────────────
-        settings = get_settings()
         for leg_id, position in computed:
             # Always update in-memory cache immediately so map stream has fresh coordinates
             _position_cache[str(leg_id)] = position

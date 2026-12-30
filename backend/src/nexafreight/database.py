@@ -5,7 +5,10 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from functools import lru_cache
 from pathlib import Path
+import os
+import ssl
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
@@ -20,6 +23,39 @@ from nexafreight.config import Settings, get_settings
 from nexafreight.models.base import Base
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
+def _build_asyncpg_ssl(database_url: str) -> ssl.SSLContext | None:
+    """Build TLS context for asyncpg connections.
+
+    - Loopback hosts skip TLS.
+    - Explicit ``DATABASE_SSL_CA`` enables strict verification against that CA file.
+    - Supabase pooler/direct hosts (``*.supabase.com`` / ``*.supabase.co``) use
+      encrypted TLS without strict chain verification (equivalent to libpq
+      ``sslmode=require``) because Supabase's pooler presents a self-signed root
+      CA not bundled in ``certifi``.
+    - All other remote hosts verify strictly against ``certifi``.
+    """
+    host = (urlsplit(database_url).hostname or "").lower()
+    if not host or host in ("localhost", "127.0.0.1", "::1"):
+        return None
+
+    custom_ca = os.environ.get("DATABASE_SSL_CA", "").strip()
+    if custom_ca:
+        return ssl.create_default_context(cafile=custom_ca)
+
+    if host.endswith(".supabase.com") or host.endswith(".supabase.co"):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return None
 
 
 def _set_sqlite_pragmas(dbapi_connection: Any, connection_record: Any, *, is_memory: bool) -> None:
@@ -119,14 +155,9 @@ def create_engine(settings: Settings | None = None, *, echo: bool | None = None)
             "timeout": 15,
             "command_timeout": 30,
         }
-        is_loopback = "localhost" in database_url or "127.0.0.1" in database_url
-        if not is_loopback:
-            try:
-                import certifi
-                import ssl
-                _pg_connect_args["ssl"] = ssl.create_default_context(cafile=certifi.where())
-            except Exception:
-                pass
+        ssl_ctx = _build_asyncpg_ssl(database_url)
+        if ssl_ctx is not None:
+            _pg_connect_args["ssl"] = ssl_ctx
     engine = create_async_engine(database_url, connect_args=_pg_connect_args, **engine_kwargs)
 
     if is_sqlite:
@@ -164,14 +195,9 @@ def create_test_engine(database_url: str = "sqlite+aiosqlite:///:memory:") -> As
             "statement_cache_size": 0,
             "prepared_statement_cache_size": 0,
         }
-        is_loopback = "localhost" in database_url or "127.0.0.1" in database_url
-        if not is_loopback:
-            try:
-                import certifi
-                import ssl
-                connect_args["ssl"] = ssl.create_default_context(cafile=certifi.where())
-            except Exception:
-                pass
+        ssl_ctx = _build_asyncpg_ssl(database_url)
+        if ssl_ctx is not None:
+            connect_args["ssl"] = ssl_ctx
     else:
         connect_args = {}
 
@@ -216,9 +242,34 @@ def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessi
     )
 
 
+_engine_override: AsyncEngine | None = None
+_session_factory_override: async_sessionmaker[AsyncSession] | None = None
+
+
+def set_engine_override(engine: AsyncEngine | None) -> None:
+    """Override the process-wide engine and session factory (e.g. DB fallback).
+
+    Ensures get_engine(), get_session_factory(), get_db_session(), background
+    workers, and dialect_insert() all target the active fallback engine rather
+    than continuing to hit an unreachable primary database.
+    """
+    global _engine_override, _session_factory_override
+    _engine_override = engine
+    _session_factory_override = create_session_factory(engine) if engine is not None else None
+
+
 @lru_cache(maxsize=1)
+def _get_default_engine() -> AsyncEngine:
+    return create_engine()
+
+
+@lru_cache(maxsize=1)
+def _get_default_session_factory() -> async_sessionmaker[AsyncSession]:
+    return create_session_factory(_get_default_engine())
+
+
 def get_engine() -> AsyncEngine:
-    """Get cached production AsyncEngine singleton.
+    """Get active production AsyncEngine singleton (or override if active).
 
     Returns:
         Production AsyncEngine (same object on repeated calls).
@@ -226,20 +277,37 @@ def get_engine() -> AsyncEngine:
     Note:
         Call get_engine.cache_clear() in test teardown to reset state.
     """
-    return create_engine()
+    if _engine_override is not None:
+        return _engine_override
+    return _get_default_engine()
 
 
-@lru_cache(maxsize=1)
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
-    """Get cached async session factory singleton.
+    """Get active async session factory singleton (or override if active).
 
     Returns:
-        async_sessionmaker bound to the production engine.
+        async_sessionmaker bound to the active engine.
 
     Note:
         Call get_session_factory.cache_clear() in test teardown to reset state.
     """
-    return create_session_factory(get_engine())
+    if _session_factory_override is not None:
+        return _session_factory_override
+    return _get_default_session_factory()
+
+
+def _clear_engine_cache() -> None:
+    set_engine_override(None)
+    _get_default_engine.cache_clear()
+    _get_default_session_factory.cache_clear()
+
+
+def _clear_session_factory_cache() -> None:
+    _get_default_session_factory.cache_clear()
+
+
+get_engine.cache_clear = _clear_engine_cache  # type: ignore[attr-defined]
+get_session_factory.cache_clear = _clear_session_factory_cache  # type: ignore[attr-defined]
 
 
 async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
@@ -331,6 +399,16 @@ def dialect_insert(table):  # type: ignore[no-untyped-def]
         from nexafreight.database import dialect_insert
         stmt = dialect_insert(MyModel).values(...).on_conflict_do_update(...)
     """
+    if _engine_override is not None:
+        dialect_name = _engine_override.dialect.name.lower()
+        if "postgres" in dialect_name:
+            from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+            return pg_insert(table)
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+        return sqlite_insert(table)
+
     settings = get_settings()
     url = settings.database_url
     if url.startswith("postgresql") or url.startswith("postgres"):

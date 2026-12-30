@@ -40,6 +40,31 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 # Internal helpers — raw feature vectors stay here, never in responses
 # ---------------------------------------------------------------------------
+_DATACO_COUNTRY_ALIASES: dict[str, str] = {
+    "germany": "Alemania",
+    "united states": "EE. UU.",
+    "usa": "EE. UU.",
+    "us": "EE. UU.",
+    "france": "Francia",
+    "spain": "España",
+    "italy": "Italia",
+    "united kingdom": "Reino Unido",
+    "uk": "Reino Unido",
+    "mexico": "México",
+    "brazil": "Brasil",
+    "netherlands": "Países Bajos",
+    "belgium": "Bélgica",
+    "switzerland": "Suiza",
+    "japan": "Japón",
+    "canada": "Canadá",
+}
+
+
+def _normalize_country_for_dataco(name: str) -> str:
+    """Map common English/ISO country names to DataCo Spanish training labels."""
+    return _DATACO_COUNTRY_ALIASES.get(name.strip().lower(), name)
+
+
 def _request_to_feature_dict(
     req: DelayPredictionRequest | EtaPredictionRequest,
 ) -> dict[str, Any]:
@@ -50,8 +75,8 @@ def _request_to_feature_dict(
         "revenue": req.revenue,
         "shipping_cost": req.shipping_cost,
         "scheduled_shipping_days": req.scheduled_shipping_days,
-        "order_country": req.order_country,
-        "customer_country": req.customer_country,
+        "order_country": _normalize_country_for_dataco(req.order_country),
+        "customer_country": _normalize_country_for_dataco(req.customer_country),
         "product_price": req.product_price,
         "order_profit": req.order_profit,
         "sla_month": req.sla_month,

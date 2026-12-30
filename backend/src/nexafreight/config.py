@@ -101,9 +101,19 @@ class Settings(BaseSettings):
         default=True,
         description="Enable/disable the background disruption detector worker (every 15 min)",
     )
+    disruption_detector_interval_minutes: int = Field(
+        default=15,
+        ge=1,
+        description="Interval in minutes between background vessel delay scans",
+    )
     enable_sla_checker: bool = Field(
         default=True,
         description="Enable/disable the background SLA checker worker (every 5 min)",
+    )
+    sla_monitor_interval_minutes: int = Field(
+        default=15,
+        ge=1,
+        description="Interval in minutes between background SLA monitor sweeps",
     )
 
     ais_replay_data_path: str | None = Field(
@@ -123,8 +133,8 @@ class Settings(BaseSettings):
     # Google Gemini (free tier)
 
     gemini_api_key: SecretStr | None = Field(default=None)
-    gemini_model: str = Field(default="gemini-2.5-flash")
-    gemini_fallback_model: str = Field(default="gemini-2.5-flash-lite")
+    gemini_model: str = Field(default="gemini-3.5-flash-lite")
+    gemini_fallback_model: str = Field(default="gemini-3.5-flash")
 
     # Groq AI (ultra-fast cloud inference)
     groq_api_key: SecretStr | None = Field(default=None)

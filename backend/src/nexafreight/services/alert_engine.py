@@ -44,7 +44,6 @@ from nexafreight.enums import (
 from nexafreight.core import params
 from nexafreight.models import Alert, Disruption, Order, Shipment
 from nexafreight.services.financial_engine import (
-    DEMURRAGE_DAILY_RATE,
     DEMURRAGE_FREE_DAYS,
     calculate_demurrage,
     calculate_sla_penalty_weekly,
@@ -224,7 +223,7 @@ def estimate_demurrage(shipment: Shipment, estimated_delay_hours: float) -> floa
     free_days = int(params.get_int("demurrage.free_days", DEMURRAGE_FREE_DAYS))
     # ₹5,500/box/day (JNPT band mid) converted at the market FX param
     daily_rate_usd = params.get_float("demurrage.rate_inr_per_box_day", 5500.0) / params.get_float(
-        "fx.usd_inr", 88.0
+        "fx.usd_inr", 95.8
     )
     per_container = calculate_demurrage(
         extra_days=delay_days,

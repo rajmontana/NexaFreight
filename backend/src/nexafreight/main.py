@@ -23,6 +23,7 @@ from nexafreight.database import (
     create_session_factory,
     dispose_engine,
     get_engine,
+    set_engine_override,
 )
 from nexafreight.exceptions import NexaFreightException
 from nexafreight.logging import configure_logging
@@ -90,8 +91,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         db_dialect = "unknown"
         db_host = "unknown"
 
+    app.state.db_fallback_active = False
+    app.state.db_fallback_empty = False
+    app.state.db_init_failed = False
+    app.state.bootstrap_task = None
+    fallback_sqlite_path = None
+    fallback_override_set = False
+    primary_engine = None
+
     try:
         engine = getattr(app.state, "engine", None) or get_engine() if (settings == get_settings()) else create_engine(settings)
+        primary_engine = engine
         app.state.engine = engine
         async with asyncio.timeout(5.0):
             async with engine.begin() as conn:
@@ -112,7 +122,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 from nexafreight.database import _set_sqlite_pragmas
                 from nexafreight.models.base import Base
 
-                fallback_url = f"sqlite+aiosqlite:///{settings.database_path}"
+                fallback_sqlite_path = settings.database_path
+                if str(fallback_sqlite_path) != ":memory:":
+                    fallback_sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+                fb_posix = fallback_sqlite_path.as_posix()
+                fallback_url = f"sqlite+aiosqlite:///{fb_posix}"
                 fallback_engine = create_async_engine(fallback_url, echo=settings.debug)
 
                 @event.listens_for(fallback_engine.sync_engine, "connect")
@@ -121,28 +135,60 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
                 async with fallback_engine.begin() as conn:
                     await conn.run_sync(Base.metadata.create_all)
+                    user_count = (await conn.execute(text("SELECT COUNT(*) FROM users"))).scalar() or 0
+                    shipment_count = (await conn.execute(text("SELECT COUNT(*) FROM shipments"))).scalar() or 0
 
+                if primary_engine is not None and primary_engine is not fallback_engine:
+                    try:
+                        await dispose_engine(primary_engine)
+                    except Exception:
+                        pass
                 engine = fallback_engine
                 app.state.engine = engine
-                logger.warning("Resilient auto-fallback to local SQLite succeeded: %s", fallback_url)
+                app.state.db_fallback_active = True
+                app.state.db_fallback_empty = (user_count == 0 or shipment_count == 0)
+                set_engine_override(fallback_engine)
+                fallback_override_set = True
+                logger.warning(
+                    "Resilient auto-fallback to local SQLite active (engine rebound): %s "
+                    "(users=%d, shipments=%d)",
+                    fallback_url,
+                    user_count,
+                    shipment_count,
+                )
+                if app.state.db_fallback_empty:
+                    logger.error(
+                        "Local SQLite fallback database is empty (users=%d, shipments=%d). "
+                        "Restore primary PostgreSQL DATABASE_URL or seed data before serving traffic.",
+                        user_count,
+                        shipment_count,
+                    )
             except Exception as fb_err:
                 logger.error("Fallback to SQLite also failed: %s", fb_err)
+                engine = None
+                app.state.engine = None
+                app.state.db_init_failed = True
 
         if not settings.is_production and (engine is None or settings.is_test):
             raise RuntimeError(f"Cannot connect to database: {clean_err}") from None
 
     # Refresh parameters cache using the engine selected for this app instance.
-    try:
-        session_factory = create_session_factory(engine)
-        async with asyncio.timeout(5.0):
-            async with session_factory() as session:
-                await refresh_parameters(session)
-    except Exception as exc:
-        logger.error(
-            "Failed to refresh parameter cache: %s", exc, exc_info=True,
+    if engine is None:
+        logger.warning(
+            "Skipping parameter cache refresh because no database engine is available."
         )
-        if not settings.is_production:
-            raise RuntimeError(f"Cannot load parameters: {exc}") from exc
+    else:
+        try:
+            session_factory = create_session_factory(engine)
+            async with asyncio.timeout(5.0):
+                async with session_factory() as session:
+                    await refresh_parameters(session)
+        except Exception as exc:
+            logger.error(
+                "Failed to refresh parameter cache: %s", exc, exc_info=True,
+            )
+            if not settings.is_production:
+                raise RuntimeError(f"Cannot load parameters: {exc}") from exc
 
     # Initialize position tracker singleton and start AIS listener (T-029).
     try:
@@ -185,11 +231,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Definitive Plan Phase 8: disruption detector + SLA monitor workers.
     # Started only when their feature flags are enabled; halted on shutdown.
     app.state.operational_scheduler = None
-    if settings.enable_background_scheduler and (settings.enable_disruption_detector or settings.enable_sla_checker):
+    if engine is None:
+        logger.warning(
+            "Operational scheduler disabled because no database engine is available."
+        )
+    elif settings.enable_background_scheduler and (settings.enable_disruption_detector or settings.enable_sla_checker):
         try:
             from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-            from nexafreight.database import get_session_factory
             from nexafreight.workers import (
                 disruption_detector as disruption_detector_worker,
             )
@@ -198,9 +247,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             )
 
             scheduler = AsyncIOScheduler()
-            worker_session_factory = (
-                create_session_factory(engine) if engine is not None else get_session_factory()
-            )
+            worker_session_factory = create_session_factory(engine)
             if settings.enable_disruption_detector:
                 disruption_detector_worker.register_jobs(scheduler, worker_session_factory)
             if settings.enable_sla_checker:
@@ -240,13 +287,25 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     mod = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(mod)
                     loop = asyncio.get_running_loop()
-                    await loop.run_in_executor(None, mod.activate)
+                    if getattr(app.state, "db_fallback_active", False) and fallback_sqlite_path is not None:
+                        from sqlalchemy import create_engine as create_sync_engine
+
+                        sync_fb = create_sync_engine(f"sqlite:///{fallback_sqlite_path.as_posix()}")
+                        try:
+                            await loop.run_in_executor(None, lambda: mod.activate(engine=sync_fb))
+                        finally:
+                            sync_fb.dispose()
+                    else:
+                        await loop.run_in_executor(None, mod.activate)
                     logger.info("Bootstrap of highway geometries and active global multimodal fleet complete.")
+        except asyncio.CancelledError:
+            logger.debug("Background fleet bootstrap cancelled during shutdown.")
+            raise
         except Exception as b_err:
             logger.warning("Background fleet bootstrap notice: %s", b_err, exc_info=True)
 
-    if not settings.is_test:
-        asyncio.create_task(_bootstrap_production_fleet_and_geometry())
+    if not settings.is_test and engine is not None:
+        app.state.bootstrap_task = asyncio.create_task(_bootstrap_production_fleet_and_geometry())
 
     logger.info("Application startup complete")
 
@@ -255,6 +314,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Shutdown
     logger.info("Shutting down NexaFreight Control Tower")
+
+    bootstrap_task = getattr(app.state, "bootstrap_task", None)
+    if bootstrap_task is not None and not bootstrap_task.done():
+        bootstrap_task.cancel()
+        try:
+            await bootstrap_task
+        except (asyncio.CancelledError, Exception):
+            pass
 
     # Stop Definitive Plan operational workers (disruption detector / SLA monitor)
     try:
@@ -284,11 +351,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         if engine is not None:
             await dispose_engine(engine)
-        else:
-            await dispose_engine()
-        logger.info("Database engine disposed")
+            logger.info("Database engine disposed")
     except Exception as e:
         logger.error(f"Error during engine disposal: {e}")
+    finally:
+        if fallback_override_set:
+            set_engine_override(None)
 
     logger.info("Shutdown complete")
 
@@ -426,14 +494,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/readyz", tags=["health"], include_in_schema=False)
     @app.get("/api/readyz", tags=["health"], include_in_schema=False)
     async def readyz_check() -> JSONResponse:
-        """Readiness probe: checks DB connection with a 2s timeout."""
+        """Readiness probe: checks DB connection with a 2s timeout and fallback state."""
         import asyncio
         from nexafreight.database import get_engine
         try:
+            if getattr(app.state, "db_init_failed", False) or (
+                hasattr(app.state, "engine") and app.state.engine is None
+            ):
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "status": "not_ready",
+                        "reason": "database_unavailable",
+                    },
+                )
             engine = getattr(app.state, "engine", None) or get_engine()
             async with asyncio.timeout(2.0):
                 async with engine.connect() as conn:
                     await conn.execute(text("SELECT 1"))
+            if getattr(app.state, "db_fallback_active", False):
+                if getattr(app.state, "db_fallback_empty", False):
+                    return JSONResponse(
+                        status_code=503,
+                        content={
+                            "status": "not_ready",
+                            "reason": "fallback_database_empty",
+                            "fallback_active": True,
+                        },
+                    )
+                return JSONResponse(
+                    status_code=200,
+                    content={"status": "degraded", "fallback_active": True},
+                )
             return JSONResponse(status_code=200, content={"status": "ready"})
         except Exception as e:
             logger.error(f"Readiness check failed: {e}")

@@ -176,7 +176,7 @@ def _get_configured_adapters() -> list[Any]:
         gemini = _get_cached_gemini(
             gemini_key,
             settings.gemini_model,
-            getattr(settings, "gemini_fallback_model", "gemini-2.5-flash-lite"),
+            getattr(settings, "gemini_fallback_model", "gemini-3.5-flash"),
         )
         if gemini.available:
             adapters.append(gemini)

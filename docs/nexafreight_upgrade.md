@@ -1,5 +1,8 @@
 # NexaFreight Upgrade Plan (Future Roadmap)
 
+> [!NOTE]
+> **ARCHIVED / SUPERSEDED.** Phases 1–3 below **shipped on Dec 8–9, 2026** (commits `f0dd249` and `4845fd5`): the YAML semantic layer (`backend/semantic/nexafreight_semantic.yaml`), `semantic_compiler.py`, `sqlglot` AST guard (`sql_guard.py`), read-only transaction executor (`semantic_executor.py`), upgraded Groq/Gemini adapters, and the 30-task reference-verified Copilot eval suite (`backend/eval/copilot_tasks.json` + `backend/scripts/31_copilot_faithfulness.py`). Historical roadmap retained below for context.
+
 > **Status:** Deferred while building new portfolio projects (`Architecture 1` & `Architecture 2`). Keep existing source code and frontend UI untouched until a specific slice below is approved.
 
 ---

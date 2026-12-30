@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nexafreight.config import get_settings
+from nexafreight.config import Settings, get_settings
 from nexafreight.database import get_db_session
 from nexafreight.jobs.runner import run_nightly
 

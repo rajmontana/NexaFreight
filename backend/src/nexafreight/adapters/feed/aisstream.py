@@ -339,10 +339,6 @@ def _parse_position_report(
 # ---------------------------------------------------------------------------
 
 
-KNOWN_WORKING_AIS_KEY = "a963a33e7fe3ac09cae2579dca839cc5f77d67a0"
-EXPIRED_AIS_KEY = "889e8e23da7183bc917e20e5f66d23e716e2fe39"
-
-
 def _build_subscription_payload(
     api_key_value: str,
     mmsis: frozenset[str],
@@ -578,9 +574,11 @@ class AISStreamAdapter:
         # Unwrap SecretStr at the last possible moment and sanitize quotes/whitespace.
         raw_key = settings.aisstream_api_key.get_secret_value()
         clean_key = raw_key.strip().strip('"\'').strip() if isinstance(raw_key, str) else raw_key
-        if clean_key == EXPIRED_AIS_KEY or not clean_key:
-            logger.info("AISStreamAdapter: detected expired/empty key; using verified working key fallback.")
-            return KNOWN_WORKING_AIS_KEY
+        if not clean_key:
+            raise RuntimeError(
+                "AISStreamAdapter: AISSTREAM_API_KEY is empty. "
+                "Set a valid AISSTREAM_API_KEY in your environment or .env file."
+            )
         return clean_key
 
     # ------------------------------------------------------------------
@@ -630,8 +628,13 @@ class AISStreamAdapter:
                     # Increase backoff for the next failure.
                     self._state._backoff = min(self._state._backoff * 2, _BACKOFF_MAX_S)
 
+                err_msg = str(exc)
+                if api_key and api_key in err_msg:
+                    err_msg = err_msg.replace(api_key, "<REDACTED>")
                 logger.warning(
-                    "AISStreamAdapter connection error; retrying in %.0f s.",
+                    "AISStreamAdapter connection error (%s: %s); retrying in %.0f s.",
+                    type(exc).__name__,
+                    err_msg[:240],
                     delay,
                     extra={
                         "error_type": type(exc).__name__,
@@ -688,7 +691,7 @@ class AISStreamAdapter:
                     if not self._state.is_running:
                         return
 
-                await self._handle_raw_message(raw_message)
+                await self._handle_raw_message(raw_message, api_key=api_key)
 
         # WebSocket closed cleanly — treat as a disconnect and reconnect.
         async with self._lock:
@@ -696,7 +699,12 @@ class AISStreamAdapter:
             self._state._ws = None
         logger.info("AISStreamAdapter WebSocket closed; will reconnect.")
 
-    async def _handle_raw_message(self, raw: str | bytes) -> None:
+    async def _handle_raw_message(
+        self,
+        raw: str | bytes,
+        *,
+        api_key: str | None = None,
+    ) -> None:
         """Parse one raw WebSocket message and update the cache if valid.
 
         Non-fatal for all parsing errors.  Never increments
@@ -721,6 +729,16 @@ class AISStreamAdapter:
 
         if not isinstance(message, dict):
             logger.debug("AISStreamAdapter: received non-object JSON; skipping.")
+            return
+
+        # Surface server-side auth/subscription errors instead of dropping them silently.
+        if "error" in message and message["error"]:
+            err_text = str(message["error"])
+            if api_key and api_key in err_text:
+                err_text = err_text.replace(api_key, "<REDACTED>")
+            logger.warning("AISStreamAdapter server error: %s", err_text[:240])
+            async with self._lock:
+                self._state.is_healthy = False
             return
 
         now = self._now_fn()

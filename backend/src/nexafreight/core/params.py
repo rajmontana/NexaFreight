@@ -75,19 +75,18 @@ FALLBACK_DEFAULTS: dict[str, Any] = {
     # critical 2.5 = today's index vs 90-day baseline average)
     "disruption.congestion.ratio_warn": 1.5,
     "disruption.congestion.ratio_critical": 2.5,
-    # E18 last-resort fallbacks: these mirror the inline shadow defaults the
-    # planner (and demo-world builder) used to carry at their call sites --
-    # registered here so the single source of truth holds. They fire ONLY
-    # when parameter_empirical has no row for the key (fresh/test DBs);
-    # real values come from the seeded parameter rows.
-    "sea.feeder.speed_kn": 50.0,
-    "sea.panamax.speed_kn": 50.0,
-    "rail.dfc.speed_kmh": 50.0,
-    "rail.conventional.speed_kmh": 50.0,
-    "road.speed_kmh": 50.0,
-    "sea.cost_usd_per_nm": 0.065,
-    "rail.cost_usd_per_km": 0.065,
-    "air.cost_usd_per_km": 0.065,
+    # E18 last-resort fallbacks: aligned with seeded parameter_empirical rows
+    # (UNCTAD Maritime Review 2023, Indian Railways 2023/2024, NHAI 2023,
+    # Drewry Q2 2026, IATA 2024, FFFAI 2024) so fresh/test DBs never receive
+    # physically impossible placeholders (e.g. 50 kn ships or $0.065/km air).
+    "sea.feeder.speed_kn": 15.0,
+    "sea.panamax.speed_kn": 19.0,
+    "rail.dfc.speed_kmh": 57.5,
+    "rail.conventional.speed_kmh": 21.5,
+    "road.speed_kmh": 48.0,
+    "sea.cost_usd_per_nm": 0.12,
+    "rail.cost_usd_per_km": 0.025,
+    "air.cost_usd_per_km": 4.50,
     "road.cost_usd_per_km": 0.065,
     "co2.sea_g_per_tonne_km": GLEC_CO2_G_PER_TONNE_KM["SEA"],
     "co2.rail_g_per_tonne_km": GLEC_CO2_G_PER_TONNE_KM["RAIL"],

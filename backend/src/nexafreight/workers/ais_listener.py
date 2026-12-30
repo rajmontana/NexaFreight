@@ -352,29 +352,16 @@ async def _select_adapter() -> PositionFeedAdapter | None:
         return None
 
     if settings.use_live_ais:
-        from nexafreight.adapters.feed.aisstream import AISStreamAdapter, KNOWN_WORKING_AIS_KEY
+        from nexafreight.adapters.feed.aisstream import AISStreamAdapter
 
-        api_key = (
-            settings.aisstream_api_key.get_secret_value()
+        raw_key = (
+            settings.aisstream_api_key.get_secret_value().strip().strip('"\'').strip()
             if settings.aisstream_api_key and settings.aisstream_api_key.get_secret_value()
-            else KNOWN_WORKING_AIS_KEY
+            else ""
         )
-        logger.info("Selecting AISStreamAdapter with Replay fallback for live AIS.")
-        mmsis = _discover_mmsis_for_replay(Path(settings.ais_replay_data_path or "./data/raw/ais_historical"))
-        bbox = (
-            settings.ais_bounding_boxes.strip()
-            if settings.ais_bounding_boxes and settings.ais_bounding_boxes.strip()
-            else None
-        )
-        live_adapter = AISStreamAdapter(
-            mmsis=mmsis,
-            api_key=api_key,
-            bbox_json=bbox,
-        )
-
-        replay_adapter = None
         replay_path_str = settings.ais_replay_data_path or "./data/raw/ais_historical"
         replay_path = Path(replay_path_str)
+        replay_adapter = None
         if replay_path.exists():
             from nexafreight.adapters.feed.replay_ais import ReplayFeedAdapter
             replay_mmsis = _discover_mmsis_for_replay(replay_path)
@@ -384,6 +371,31 @@ async def _select_adapter() -> PositionFeedAdapter | None:
                 speed_multiplier=60.0,
                 loop=True,
             )
+
+        if not raw_key:
+            if replay_adapter is not None:
+                logger.warning(
+                    "use_live_ais is True but AISSTREAM_API_KEY is unset; falling back to ReplayFeedAdapter."
+                )
+                return replay_adapter
+            logger.warning(
+                "use_live_ais is True but AISSTREAM_API_KEY is unset and no replay data found; "
+                "AIS listener will run in no-feed mode."
+            )
+            return None
+
+        logger.info("Selecting AISStreamAdapter with Replay fallback for live AIS.")
+        mmsis = _discover_mmsis_for_replay(replay_path)
+        bbox = (
+            settings.ais_bounding_boxes.strip()
+            if settings.ais_bounding_boxes and settings.ais_bounding_boxes.strip()
+            else None
+        )
+        live_adapter = AISStreamAdapter(
+            mmsis=mmsis,
+            api_key=raw_key,
+            bbox_json=bbox,
+        )
 
         if replay_adapter is not None:
             return ResilientAISAdapter(live_adapter=live_adapter, replay_adapter=replay_adapter)

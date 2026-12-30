@@ -24,7 +24,8 @@ def test_settings_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert settings.debug is False
     assert settings.jwt_algorithm == "HS256"
     assert settings.jwt_expiry_minutes == 60
-    assert settings.gemini_model == "gemini-2.5-flash"
+    assert settings.gemini_model == "gemini-3.5-flash-lite"
+    assert settings.gemini_fallback_model == "gemini-3.5-flash"
     assert settings.ollama_base_url == "http://localhost:11434"
 
 

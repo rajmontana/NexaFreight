@@ -31,7 +31,7 @@ from nexafreight.models.network import NetworkNode
 
 logger = logging.getLogger(__name__)
 
-_ORS_URL = "https://api.openrouteservice.org/v2/directions/{profile}/geojson"
+_ORS_URL = "https://api.heigit.org/openrouteservice/v2/directions/{profile}/geojson"
 # Public-API rate limit is documented at 40 req/min — 1.5 s between calls
 # stays comfortably inside it (free daily quota is ~8,000/day per ORS docs).
 _POLITE_SLEEP_S = 1.5
@@ -152,10 +152,9 @@ async def fill_road_edge_geometries(session: AsyncSession) -> dict[str, Any]:
         settings_key = s.ors_api_key.get_secret_value() if s.ors_api_key else None
     except Exception:  # noqa: BLE001
         settings_key = None
-    DEFAULT_ORS_KEY = "eyJvcmciOiI1YjNjZTM1OTc4NTExMTAwMDFjZjYyNDgiLCJpZCI6IjVlZDIyOWYxNzdjYzQ0NDFiNzRkMDUwNzlhOTAwOGM1IiwiaCI6Im11cm11cjY0In0="
     if not settings_key:
-        logger.info("Using default ORS API key fallback for road geometry.")
-        settings_key = DEFAULT_ORS_KEY
+        logger.info("ORS_API_KEY not configured — skipping road edge geometry fill.")
+        return {"filled": 0, "skipped_existing": 0, "failed": 0, "no_key": True}
 
     node_rows = (await session.execute(select(NetworkNode))).scalars().all()
     node_xy = {n.id: (n.latitude, n.longitude) for n in node_rows}

@@ -1,5 +1,8 @@
 # Parameter Calibration Table & Governance (W2/W3)
 
+> [!NOTE]
+> **ARCHIVED / SUPERSEDED.** This table is a historical snapshot and contains stale values (for example, `road.speed.default` is listed here as `65.0`, whereas live code uses `42.0`). The live source of truth is `backend/src/nexafreight/core/params.py` (`FALLBACK_DEFAULTS`) together with the `parameter_empirical` and `parameter_policy` database tables (and [backend/eval/references.yaml](../backend/eval/references.yaml) for published anchors).
+
 This document catalogs every parameter, its calibrated value, source, derivation methodology, and governing owner in NexaFreight. All hardcoded empirical constants have been replaced with these tabulated parameters.
 
 ---

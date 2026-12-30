@@ -21,18 +21,19 @@ class RoadRouteResult:
     source: str = "OPENROUTESERVICE"
 
 
-DEFAULT_ORS_KEY = "eyJvcmciOiI1YjNjZTM1OTc4NTExMTAwMDFjZjYyNDgiLCJpZCI6IjVlZDIyOWYxNzdjYzQ0NDFiNzRkMDUwNzlhOTAwOGM1IiwiaCI6Im11cm11cjY0In0="
+ORS_BASE_URL = "https://api.heigit.org/openrouteservice"
 
 
 class RoadRouter:
-    def __init__(self, api_key: str | None = None) -> None:
+    def __init__(self, api_key: str | None = None, *, base_url: str = ORS_BASE_URL) -> None:
         self.api_key = api_key
+        self.base_url = base_url
         self._client = None
         if api_key:
             try:
                 import openrouteservice  # type: ignore
 
-                self._client = openrouteservice.Client(key=api_key)
+                self._client = openrouteservice.Client(key=api_key, base_url=base_url)
             except Exception as exc:
                 log.warning("Could not initialize openrouteservice client: %s", exc)
 

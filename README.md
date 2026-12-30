@@ -1,411 +1,229 @@
-# NexaFreight: Autonomous Multi-Modal Logistics Intelligence Platform
-### Autonomous IoT-Enabled Logistics Control Tower & Dynamic Disruption Recovery Engine
+# NexaFreight: Multimodal Logistics Control Tower
 
-[![Live Control Tower](https://img.shields.io/badge/Production-Live%20Control%20Tower-00C853?style=for-the-badge&logo=vercel&logoColor=white)](https://nexafreight.vercel.app/)
-[![GitHub Repository](https://img.shields.io/badge/GitHub-Repository-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/rajmontana/NexaFreight)
-[![Quality Gate](https://img.shields.io/badge/Automated%20Tests-1%2C137%20Collected-brightgreen?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/rajmontana/NexaFreight)
-[![Backend Engine](https://img.shields.io/badge/Backend-FastAPI%20%7C%20AnyIO-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Frontend UI](https://img.shields.io/badge/Frontend-Next.js%2016.4%20%7C%20React%2019-black?style=for-the-badge&logo=next.js&logoColor=white)](https://nextjs.org/)
-[![Database](https://img.shields.io/badge/Database-PostgreSQL%2016%20%7C%20Neon-336791?style=for-the-badge&logo=postgresql&logoColor=white)](https://neon.tech/)
-[![Container Security](https://img.shields.io/badge/Security-CIS%20Docker%20UID%2010001-blue?style=for-the-badge&logo=docker&logoColor=white)](https://www.cisecurity.org/)
-[![Secret Scan](https://img.shields.io/badge/Secrets-Gitleaks%20Clean-success?style=for-the-badge&logo=git&logoColor=white)](https://github.com/gitleaks/gitleaks)
+An autonomous multimodal logistics control tower for tracking shipments across **sea, rail, road, and air**, detecting disruptions, computing route alternatives, pricing delay/demurrage/carbon trade-offs, and answering operational questions through a guarded AI Copilot.
+
+[![Repository](https://img.shields.io/badge/GitHub-NexaFreight-181717?style=flat-square&logo=github)](https://github.com/rajmontana/NexaFreight)
+[![Backend](https://img.shields.io/badge/Backend-FastAPI%20%7C%20Python%203.11+-009688?style=flat-square&logo=fastapi)](https://fastapi.tiangolo.com/)
+[![Frontend](https://img.shields.io/badge/Frontend-Next.js%2016.4%20%7C%20React%2019-black?style=flat-square&logo=next.js)](https://nextjs.org/)
+[![Database](https://img.shields.io/badge/Database-PostgreSQL%2016%20%7C%20SQLite-336791?style=flat-square&logo=postgresql)](https://www.postgresql.org/)
+[![Container](https://img.shields.io/badge/Docker-Non--Root%20UID%2010001-blue?style=flat-square&logo=docker)](docker/Dockerfile.backend)
 
 ---
 
-## 📖 Table of Contents
+## Table of Contents
 
-1. [Executive Summary & The Global Supply Chain Crisis](#-executive-summary--the-global-supply-chain-crisis)
-2. [5-Phase Autonomous Operational Control Loop](#-5-phase-autonomous-operational-control-loop)
-3. [System Architecture & Core Subsystems](#-system-architecture--core-subsystems)
-4. [Heterogeneous IoT Ingestion & 4-Stage Fallback Pipeline](#-heterogeneous-iot-ingestion--4-stage-fallback-pipeline)
-5. [Operations Research: Multimodal Multigraph Routing & MOSP Algorithms](#-operations-research-multimodal-multigraph-routing--mosp-algorithms)
-6. [Environmental Standards & Demurrage Economic Modeling](#-environmental-standards--demurrage-economic-modeling)
-7. [Machine Learning Engine & Leakage Auditing](#-machine-learning-engine--leakage-auditing)
-8. [AI Operations Copilot Cascade & Guardrails](#-ai-operations-copilot-cascade--guardrails)
-9. [Systems Security, Governance & Ledger Immutability](#-systems-security-governance--ledger-immutability)
-10. [Automated Quality Gates & Test Suite Inventory](#-automated-quality-gates--test-suite-inventory)
-11. [Quick Start & Companion Deployment Guide](#-quick-start--companion-deployment-guide)
-12. [License & Citation](#-license--citation)
+1. [Overview & Architecture](#overview--architecture)
+2. [Emissions & Financial Formulas](#emissions--financial-formulas)
+3. [ML Models & DataCo Caveats](#ml-models--dataco-caveats)
+4. [AI Copilot Cascade & Semantic SQL Guardrails](#ai-copilot-cascade--semantic-sql-guardrails)
+5. [Security & Audit Ledger](#security--audit-ledger)
+6. [Database Setup & Free-Tier Hosting](#database-setup--free-tier-hosting)
+7. [Quick Start](#quick-start)
+8. [Verification & Key Docs](#verification--key-docs)
+9. [License](#license)
 
 ---
 
-## 📌 Executive Summary & The Global Supply Chain Crisis
+## Overview & Architecture
 
-Modern global intermodal freight logistics coordinates over **11 billion metric tons** of containerized cargo annually across ocean carriers, electrified rail freight corridors, long-haul trucking networks, and air cargo freighters. However, international freight networks suffer from severe systemic fragility:
+NexaFreight separates geospatial visualization from routing, ML inference, financial scoring, and persistence:
 
-1. **Maritime Chokepoint Vulnerability:** Over 12% of global seaborne trade passes through narrow maritime straits including the Suez Canal, Bab-el-Mandeb (Red Sea), Strait of Hormuz, and Panama Canal. Geopolitical conflicts, military attacks, and severe droughts force vessels into massive multi-thousand-mile diversions around the Cape of Good Hope, adding 10 to 14 days of sailing time and cascading delays across global manufacturing supply chains.
-2. **The "Dark Corridor" Batch Latency Problem:** Ocean carriers and container terminals still communicate using legacy Electronic Data Interchange (EDI) standards—principally **ANSI X12 EDI 315** (Ocean Status) and **EDI 214** (Motor Carrier Status). These updates are transmitted in batch windows spaced **4 to 12 hours apart**. When an inland container feeder train suffers a 12-hour signal failure in transit, the port gate cut-off window passes before the dispatcher even receives the delay manifest. The container is rolled to the next scheduled weekly liner ($H_k = 168\text{ hours}$ headway), inducing a catastrophic discrete delay.
-3. **Punitive Demurrage & SLA Economics:** Uncoordinated container dwell in seaport yards triggers escalating demurrage and detention tariffs starting at **$150 to $450 per TEU per day**, doubling after contractual free time expires. Concurrently, enterprise shippers face strict **On-Time In-Full (OTIF)** delivery penalties assessed at **3% to 5% of gross invoice cargo value**.
-4. **The Passive Tracking Trap:** Contemporary visibility platforms (e.g., standard GPS dashboards) display delays as passive dots on a map. When a disruption occurs, dispatchers spend **24 to 48 hours** manually telephoning brokers, checking spreadsheets, and guessing landed freight costs across alternative corridors.
-
-**NexaFreight** transforms reactive tracking into an **autonomous, self-healing multi-modal logistics control tower**. Ingesting live maritime AIS transponders, aviation ADS-B squitters, and highway telematics, NexaFreight continuously evaluates transit risks, executes exact Multi-Objective Shortest Path (MOSP) Pareto rerouting, calculates GLEC v3.2 carbon emissions, and records non-repudiable decisions to an immutable PostgreSQL ledger.
+- **Frontend (`frontend/`):** Next.js `16.4`, React `19.2`, TypeScript, deck.gl `10`, MapLibre GL `6`, Recharts, Framer Motion. Same-origin API proxy keeps backend origins and credentials out of public URLs; SSE streams use short-lived stream tickets.
+- **Backend (`backend/`):** FastAPI `0.115` with SQLAlchemy `2.0` asyncpg/aiosqlite, Pydantic `2.9`, `48` route handlers across `backend/src/nexafreight/api/routes/`.
+- **Background Workers:** AIS listener, position interpolator, disruption detector, and SLA monitor. Code defaults in `backend/src/nexafreight/config.py` run disruption and SLA sweeps every `15` minutes; `render.yaml` overrides both to `60` minutes on free-tier deployments.
+- **Database:** SQLite for local dev/testing (default `./data/nexafreight.db`) or PostgreSQL `16` via `DATABASE_URL` in production. Schema managed by Alembic.
+- **Routing & Data Provenance:** Multimodal planner (`backend/src/nexafreight/services/route_planner.py`) with `searoute`/ORS adapters, Red Sea diversion drill (`backend/scripts/24_red_sea_drill.py`), and explicit data provenance states (`REAL`, `REPLAYED`, `SIMULATED`, `DERIVED`, `HISTORICAL`).
+- **Parameters:** Live empirical and policy values are served from `parameter_empirical` / `parameter_policy` with fallbacks in `backend/src/nexafreight/core/params.py` (see [docs/parameters.md](docs/parameters.md) for historical notes).
 
 ---
 
-## 🔄 5-Phase Autonomous Operational Control Loop
+## Emissions & Financial Formulas
 
-NexaFreight enforces a continuous, closed-loop cyber-physical architecture across all monitored transit corridors:
+All constants below match `backend/src/nexafreight/core/constants.py`, `backend/src/nexafreight/services/financial_engine.py`, `backend/src/nexafreight/core/params.py`, and `backend/eval/co2_basis.md`.
 
-```
-┌───────────────────────────────────────────────────────────────────────────────────┐
-│                      NEXAFREIGHT 5-PHASE AUTONOMOUS CONTROL LOOP                  │
-└───────────────────────────────────────────────────────────────────────────────────┘
+### GLEC CO2 Emission Factors (`GLEC_CO2_G_PER_TONNE_KM`)
 
-  [ PHASE 1: Real-Time Ingestion ]
-    ├── AISStream WebSocket (ITU-R M.1371-5 Type 1, 2, 3 SOTDMA)
-    ├── ADS-B Exchange (RTCA DO-260B Mode S Extended Squitter)
-    └── OpenRouteService Road Geometries & CAN J1939 Telematics
-              │
-              ▼
-  [ PHASE 2: State Estimation & Resilient Fallback ]
-    ├── In-Memory Sliding-Window Ring Buffer (30-min vessel cache)
-    ├── Great-Circle Spherical Geodesic Dead-Reckoning (Eq. 5.1 - 5.3)
-    └── Explicit Provenance Tagging: REAL | REPLAYED | SIMULATED | DERIVED
-              │
-              ▼
-  [ PHASE 3: Anomaly & Disruption Detection ]
-    ├── Geofence Polygon Intersection & Canal Closure Ingestion (Suez/Panama)
-    ├── Port Anchorage Congestion via Spatial Kernel Density Estimation (KDE)
-    └── Cross-Track Drift Thresholding (>15.0 nautical miles -> OFF_ROUTE)
-              │
-              ▼
-  [ PHASE 4: Prescriptive Multimodal Pareto Optimization ]
-    ├── Directed Multigraph G = (V, E, M) across Sea, Rail, Road, Air
-    ├── Exact MOSP Label-Setting Algorithms: Martins (1984), MDA (2021), T-MDA (2023)
-    ├── GLEC Framework v3.2 & ISO 14083 Carbon Accounting
-    └── Tiered Piecewise Demurrage & SLA Liquidated Damages Optimization
-              │
-              ▼
-  [ PHASE 5: Human Attestation & Cryptographic Ledger Execution ]
-    ├── 1-Click Disruption Drawer with 3-Way Trade-Off Matrix (Accept vs Divert vs Shift)
-    ├── Strict Role-Based Access Control (OPERATOR / ADMIN JWT Authorization)
-    └── PostgreSQL Append-Only Immutability Ledger (BEFORE TRUNCATE Trigger P0001 + SHA-256 Chaining)
+Factors are declared as GLEC default intensity factors (basis not independently verified; see [backend/eval/co2_basis.md](backend/eval/co2_basis.md)):
+
+| Mode | Factor (g CO2/t-km) | Notes |
+| :--- | :---: | :--- |
+| **SEA** | `8.0` | Deep-sea container shipping (modeled mix within `7.6–9.1`; GLEC v3.x band `5–31`) |
+| **ROAD** | `62.0` | Heavy articulated diesel >32t (**-16.2%** below GLEC v3.x band floor of `74`; re-pinning deferred) |
+| **RAIL** | `28.0` | Electric and diesel mixed freight average (within GLEC v3.x band `11–31`) |
+| **AIR** | `602.0` | Dedicated freighter / air cargo average (within GLEC v3.x band `600–1500`) |
+
+- **Carbon Price (`CARBON_COST_PER_KG`):** `USD 80 / tonne` = `USD 0.08 / kg CO2` (CBAM transitory price anchor).
+
+### Demurrage (`calculate_demurrage`)
+
+- **Free Days (`DEMURRAGE_FREE_DAYS`):** `4` free days before charges begin.
+- **Tier 1 Rate (`DEMURRAGE_DAILY_RATE`):** `INR 5,500 / box / day`, converted using `fx.usd_inr = 95.8` (`≈ $57.41 / box / day`).
+- **Tier 2 Multiplier:** `2.0x` after `7` billable days (`DEMURRAGE_TIER1_DAYS = 7`, `DEMURRAGE_TIER2_MULTIPLIER = 2.0`).
+
+```text
+billable = max(0, extra_days - free_days)
+tier1    = min(billable, 7) * (5500 / fx_usd_inr)
+tier2    = max(0, billable - 7) * (5500 / fx_usd_inr) * 2.0
+cost_usd = tier1 + tier2
 ```
 
----
+### SLA Liquidated Damages (`calculate_sla_penalty_weekly`)
 
-## 🏗️ System Architecture & Core Subsystems
+- **Norm Rate (`SLA_PENALTY_PCT_PER_WEEK`):** `0.5%` of order value per **week** late, with **weekly rounding** (`ceil(days_late / 7)`).
+- **Hard Cap (`SLA_PENALTY_CAP_PCT`):** `10%` of order value.
+- *Note:* Legacy `calculate_sla_penalty` (`5%/day`) remains only for backward compatibility and is deprecated for decision math because it overstates LD norms ~7x.
 
-NexaFreight is architected under the **C4 Software Architecture Model**, strictly decoupling high-frequency client-side geospatial rendering from analytical graph computation and transactional persistence.
+### Nominal Freight Rates (`FREIGHT_RATE_PER_T_KM`, USD/t-km)
 
-```
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                                 SYSTEM TOPOLOGY OVERVIEW                               │
-└────────────────────────────────────────────────────────────────────────────────────────┘
-
-  TIER 1: PRESENTATION & TACTICAL GLOBE (Next.js 16.4 · React 19 · TypeScript · Tailwind)
-    ├── Interactive Tactical Globe (MapLibre GL & HTML5 Canvas Quadtree Rasterizer)
-    ├── 60 FPS Sustained Rendering across 2,740 concurrent maritime & highway entities
-    ├── Single-Use Ephemeral Stream Tickets for Server-Sent Events (SSE) (ADR-02)
-    └── Same-Origin Reverse Proxy at /api/nexa/* shielding internal backend (ADR-01)
-                                      │
-                         HTTP REST / SSE Stream (JWT)
-                                      ▼
-  TIER 2: API ORCHESTRATION & GATEWAY (FastAPI · AnyIO · Uvicorn · Python 3.11-3.13)
-    ├── Non-blocking AnyIO asynchronous event loop handling 100+ concurrent live SSE feeds
-    ├── 59 Production REST Endpoints guarded by OAuth2 Bearer JWT and RBAC dependencies
-    ├── Rate-Limiting Perimeter via SlowAPI (10 req/min on Copilot endpoints)
-    └── Dynamic Model Introspection & Automated OpenAPI 3.1 Swagger Generation
-                                      │
-                     Internal Async Dispatch & Ingestion
-                                      ▼
-  TIER 3: OPERATIONS INTELLIGENCE & ANALYTICAL ENGINES
-    ├── Multimodal Graph Router: Directed Multigraph G=(V,E,M) with exact Pareto solvers
-    ├── Machine Learning Engines: LightGBM Delay Classifier & Quantile ETA Regressor (PAVA)
-    ├── Demand Forecasting: StatsForecast AutoETS 13-week holdout pipeline
-    └── AI Copilot Cascade: Tri-tier routing: Regex/SQL (0.2ms) -> Groq 70B -> Gemini 2.5
-                                      │
-                     SQLAlchemy 2.0 AsyncPG
-                                      ▼
-  TIER 4: PERSISTENCE, CACHE & CRYPTOGRAPHIC LEDGER
-    ├── Neon Serverless PostgreSQL 16: Relational schema, composite spatial B-Tree indexes
-    ├── Dual Database Triggers: BEFORE TRUNCATE (ERRCODE P0001) + Row-level modification lock
-    ├── Cryptographic Hash Chaining: Linear SHA-256 chain H_i = SHA256(H_{i-1} || payload)
-    └── In-Memory Transient Caches: Sliding-window ring buffer & graph/telemetry caches
-```
-
-### Architectural Decision Records (ADRs)
-
-| ADR Identifier | Decision Adopted | Operational Rationale & Trade-Off Justification |
-| :--- | :--- | :--- |
-| **ADR-01: Same-Origin Reverse Proxy** | Next.js API route rewrites `/api/nexa/:path*` to backend service | Shields backend origin from public networks, eliminates CORS preflight round-trip latency, and prevents leaking long-lived tokens in public URLs. |
-| **ADR-02: Single-Use Ephemeral Stream Tickets** | 60-second HMAC-signed tickets for EventSource SSE connections | Standard browser `EventSource` cannot send custom `Authorization: Bearer` headers. Ephemeral tickets expire in 60s and delete upon initial connection, preventing URL-logging token leakage. |
-| **ADR-03: Dual Statement-Level Immutability** | PostgreSQL PL/pgSQL trigger `trg_audit_logs_no_truncate` raising `ERRCODE P0001` | SQL row triggers (`BEFORE UPDATE/DELETE`) do not fire on table-level `TRUNCATE` operations. Statement trigger seals the `audit_logs` ledger against mass truncation. |
-| **ADR-04: Tri-Tier AI Copilot Cascade** | Deterministic Regex/SQL $\rightarrow$ Groq LPU Llama 3.3 70B $\rightarrow$ Google Gemini Flash | Quantitative queries (ETAs, costs, waybill lookup) are solved via deterministic SQL (0.2 ms). LLMs are reserved strictly for qualitative trade-off analysis, slashing token latency by 80%. |
-| **ADR-05: CIS Docker Container Hardening** | Explicit non-root system user `nexafreight` (**UID 10001, GID 10001**) | Drops root privileges in production container images, eliminating container breakout vulnerabilities in compliance with CIS Docker Benchmark 4.1. |
+| Mode | Rate (USD/t-km) | Anchor |
+| :--- | :---: | :--- |
+| **SEA** | `0.012` | Mainline container shipping nominal |
+| **AIR** | `0.9` | NCAER `INR 72/t-km` anchor |
+| **ROAD** | `0.0334` | `INR 3.2/t-km / 95.8` bottom-up |
+| **RAIL** | `0.0146` | `INR 1.4/t-km / 95.8` class-average |
 
 ---
 
-## 📡 Heterogeneous IoT Ingestion & 4-Stage Fallback Pipeline
+## ML Models & DataCo Caveats
 
-In global deep-sea transit, terrestrial VHF transponders (line-of-sight range $\approx 25\text{ nm}$) become unreachable. Satellite AIS constellations suffer orbital revisit gaps and message collisions resulting in **15 to 60-minute data blackouts**.
+All training datasets in this repository come from **DataCo Smart Supply Chain**.
 
-To maintain uninterrupted situational awareness without falsifying sensor veracity, NexaFreight enforces an automated **4-Stage Resilient Edge Fallback State Machine**:
+> **Important DataCo Caveat:** `Late_delivery_risk` and order volumes in DataCo are **synthetic**. In `backend/scripts/01_ingest_dataco.py`, shipping classes are mapped to physical modes as a service-class proxy (`Standard → SEA`, `Second → RAIL`, `First/Same Day → AIR`). DataCo contains **0 `ROAD` rows**; road parameters and quantile fallbacks are heuristic operational assumptions.
 
-```
-[ STAGE 1: LIVE STREAM ]  ──(Socket Drop)──>  [ STAGE 2: RING BUFFER REPLAY ]
-   Provenance: REAL                              Provenance: REPLAYED
-   (AISStream / ADS-B)                           (In-Memory Cache, last 1,000 coords)
-           │                                                   │
-           └──────────────(Timeout > 120s)─────────────────────┘
-                                   │
-                                   ▼
-                     [ STAGE 3: DEAD-RECKONING ]
-                        Provenance: SIMULATED
-                        (Spherical Geodesic Kinematic Projection)
-                                   │
-                           (Timeout > 24 hrs)
-                                   │
-                                   ▼
-                     [ STAGE 4: STATIC PORT ANCHOR ]
-                        Provenance: SIMULATED / Replay
-                        (Mandatory High-Contrast UI Badge Enforced)
-```
+### 1. Delay Risk Classifier (`backend/models/delay_classifier/metadata.json`)
 
-### Spherical Geodesic Kinematic Equations
+Committed LightGBM model trained on chronological DataCo splits (`n_train = 46,711`, `n_val = 10,461`, `n_test = 8,580`, Optuna 50 trials, `best_iteration = 15`, `git_sha = c4302e0`, matching `backend/eval/references.yaml`):
 
-During satellite blackouts, intermediate coordinates $(\phi_t, \lambda_t)$ are projected along the vessel's last reported Speed Over Ground ($v$, SOG) and Course Over Ground ($\theta$, COG) over elapsed duration $\Delta t$ on Earth's mean spherical radius $R_{\text{earth}} \approx 6,371.0\text{ km}$:
+| Split / Baseline | ROC-AUC | PR-AUC | Brier |
+| :--- | :---: | :---: | :---: |
+| **Tuned LightGBM (test)** | **`0.7317`** | **`0.7949`** | **`0.1964`** |
+| Grouped baseline (test) | `0.7075` | `0.7380` | `0.2070` |
+| Tuned LightGBM (val) | `0.7281` | `0.7867` | `0.1982` |
 
-$$\delta = \frac{v \cdot \Delta t}{R_{\text{earth}}}$$
+- **Leakage Audit Context:** In the Oct 29, 2026 sealed audit ([backend/eval/LEAKAGE_AND_QUANTILE_AUDIT.md](backend/eval/LEAKAGE_AND_QUANTILE_AUDIT.md), [backend/eval/FINAL_METRICS.md](backend/eval/FINAL_METRICS.md)), the earlier audited run achieved `0.7273` test ROC-AUC (`best_iteration: 3`) vs `0.7289` for `scheduled_shipping_days` alone (`Δ = -0.0016`, 95% bootstrap CI `[-0.0075, +0.0044]`). Removing `shipping_mode` and `scheduled_shipping_days` collapsed ROC-AUC to `0.5007`. Both `total_distance_km` and `leg_count` were constant `0.0` in training. Therefore, these ROC-AUC figures reflect recovery of DataCo's synthetic service-class rule, **not** real-world operational delay predictability.
 
-$$\phi_t = \arcsin\left( \sin(\phi_0) \cos(\delta) + \cos(\phi_0) \sin(\delta) \cos(\theta) \right)$$
+### 2. ETA Quantile Bands (`backend/src/nexafreight/ml/eta_model.py`)
 
-$$\lambda_t = \lambda_0 + \operatorname{atan2}\left( \sin(\theta) \sin(\delta) \cos(\phi_0), \; \cos(\delta) - \sin(\phi_0) \sin(\phi_t) \right)$$
+- LightGBM multi-quantile regression posted **negative pinball-loss lift** against empirical lane baselines on the holdout test split (`P10: -0.23%`, `P50: -0.36%`, `P85: -1.94%`; see `backend/models/eta_quantile/metadata.json`).
+- **Production Serving:** `EtaQuantileModel` serves empirical mode quantile offsets directly from `LANE_QUANTILES_TABLE` with provenance `DERIVED` and never deserializes `model.joblib`:
+  - `SEA`: `[-2, 0, 2]` days
+  - `RAIL`: `[0, 2, 4]` days
+  - `AIR`: `[1, 1, 1]` days
+  - `ROAD` (assumption, 0 DataCo rows): `[0, 1, 2]` days
+  - `DEFAULT` (fallback): `[-1, 0, 2]` days
 
-Lateral route deviation is metered using the Great-Circle Haversine formula:
+### 3. Demand Forecasting (`StatsForecast AutoETS`)
 
-$$a = \sin^2\left(\frac{\Delta\phi}{2}\right) + \cos(\phi_1)\cos(\phi_2)\sin^2\left(\frac{\Delta\lambda}{2}\right), \quad d = 2 R_{\text{earth}} \arcsin(\sqrt{a})$$
-
-If cross-track lateral error exceeds **15.0 nautical miles (27.78 km)**, the vessel state transitions to `OFF_ROUTE`.
+- Evaluated across `79` qualifying lanes over a holdout horizon in DataCo: **WAPE `32.16%`** (`+26.9%` lift over seasonal-naive baseline).
+- **Caveat:** DataCo order volumes are synthetic, so seasonality reflects dataset generation rather than macroeconomic freight cycles.
 
 ---
 
-## ⚡ Operations Research: Multimodal Multigraph Routing & MOSP Algorithms
+## AI Copilot Cascade & Semantic SQL Guardrails
 
-NexaFreight formulates global transit networks as an event-expanded directed multigraph $G = (V, E, M)$ where $V$ represents container berths, rail ICDs, and airports, $E$ represents physical corridors, and $M \in \{\text{SEA}, \text{RAIL}, \text{ROAD}, \text{AIR}\}$ denotes transport mode.
+Implemented in `backend/src/nexafreight/services/copilot.py` with governed semantic SQL execution shipped in Dec 2026:
 
-### Exact Multi-Objective Shortest Path (MOSP) Problem
-
-Each directed edge $e \in E$ carries a non-negative cost vector:
-
-$$\mathbf{c}(e) = \big(c_1(e), \, c_2(e), \, c_3(e)\big)^T \in \mathbb{R}_{\ge 0}^3$$
-
-where $c_1$ is financial cost (freight tariff + dwell demurrage), $c_2$ is transit duration (hours), and $c_3$ is greenhouse gas emissions (kg $\text{CO}_2\text{e}$).
-
-A path cost vector $\mathbf{u}$ Pareto-dominates $\mathbf{v}$ ($\mathbf{u} \prec \mathbf{v}$) if and only if:
-
-$$\forall i \in \{1, 2, 3\}, \; u_i \le v_i \quad \text{and} \quad \exists j \in \{1, 2, 3\}, \; u_j < v_j$$
-
-### Controlled Comparison of Exact Label-Setting Algorithms
-
-NexaFreight implements and empirically evaluates three exact MOSP label-setting algorithms under a strict zero-tolerance ($\varepsilon = 0$) Pareto dominance policy:
-
-| Algorithmic Characteristic | Martins (1984) | Base MDA (2021) | Targeted MDA (T-MDA, 2023) |
-| :--- | :--- | :--- | :--- |
-| **Search Paradigm** | One-to-all label setting | One-to-all label setting | Target-directed one-to-one |
-| **Queue Size Bound** | Unbounded ($\mathcal{O}(|\mathcal{P}^*|)$) | Strict bound: $\|Q\| \le \|V\|$ | Strict bound: $\|Q\| \le \|V\|$ |
-| **Path Storage** | Explicit `MartinsLabel` per path | Implicit (per-arc processing index) | Explicit `TMDALabel` + per-arc NQP deques |
-| **Heuristic Preprocessing** | None (0.0 ms) | None (0.0 ms) | 3 Reverse-Dijkstra trees ($\|\Sigma\| = 3$) |
-| **Dominance Mechanism** | Pairwise 3D vector dominance | Pairwise 3D vector dominance | 2D dimensionality-reduced target front |
-
-### Empirical Findings across 90 Benchmark Instances (1,890 Timed Solver Trials)
-
-1. **Small Networks ($N \le 24$ services):** Classical **Martins (1984)** achieves lowest cold-query latency (0.30 ms vs 0.84 ms for T-MDA). T-MDA's reverse-Dijkstra preprocessing accounts for **51% to 58%** of total query time, which cannot be amortized on small graphs.
-2. **Medium-to-Large Sparse Networks ($N \ge 48$ services):** **T-MDA (2023)** dominates, achieving a **1.41× speedup over Martins** and **2.19× speedup over MDA** at $N = 72$ on Family A corridors. Target-directed pruning eliminates over 80% of unpromising queue labels.
-3. **Queue Invariant Cost in Dense Hubs:** Martins consistently outperforms base MDA by **1.56× to 2.40×** across all topologies. Enforcing $\|Q\| \le \|V\|$ in MDA requires per-step incoming-arc scanning ($\mathcal{O}(\text{indegree}(v))$), which degrades in dense hub-and-spoke networks.
-4. **Memory Footprint:** Martins maintains the lowest memory footprint (14–168 KiB). T-MDA requires **1.8× to 3.1×** more memory (42–295 KiB) to store reverse shortest-path trees, ideal-point potential dictionaries $\boldsymbol{\pi}(v)$, and per-arc Non-Queue Path (NQP) deques.
+1. **Refusal & Scope Guard:** Deterministically blocks queries targeting restricted tables (`users`, `audit_logs`) or credentials/PII.
+2. **LLM Adapter Cascade** (each adapter is zero-exception and returns `None` on error):
+   - **Groq** (`backend/src/nexafreight/adapters/llm/groq.py`): default `qwen/qwen3.8-27b` (strict JSON Schema candidates: `qwen/qwen3.8-27b`, `openai/gpt-oss-120b`; chat fallback list includes `openai/gpt-oss-20b`) when `GROQ_API_KEY` is set.
+   - **Gemini** (`backend/src/nexafreight/adapters/llm/gemini.py`, `google-genai`): default `gemini-3.5-flash-lite` with fallback `gemini-3.5-flash` (deprecated `1.5`/`2.5` aliases are automatically normalized) when `GEMINI_API_KEY` is set.
+   - **Ollama** (`backend/src/nexafreight/adapters/llm/ollama.py`): optional local fallback when running at `OLLAMA_BASE_URL` (default model `llama2`).
+   - **Deterministic Rules Fallback:** Always available when no LLM key is set or all providers fail.
+3. **Governed Semantic Layer (`backend/semantic/nexafreight_semantic.yaml`):** Allowlists entities, columns, join paths, KPI metrics, and default active filters (excludes `HISTORICAL` provenance unless requested).
+4. **Compiler & AST Guard:** `semantic_compiler.py` compiles validated `SemanticQuerySpec` objects into SQL, and `sql_guard.py` parses every statement with `sqlglot` to block DDL/DML/`UNION`, enforce `LIMIT`, and allowlist SQL functions (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `COALESCE`, `ROUND`, `CAST`, `CASE`, `LOWER`, `DATE_TRUNC`, `STRFTIME`).
+5. **Read-Only Execution & Audit:** `semantic_executor.py` runs validated queries inside read-only transactions (`SET LOCAL TRANSACTION READ ONLY` + timeout on PostgreSQL, `PRAGMA query_only` on SQLite). Copilot interactions record SHA-256 `input_hash` and `output_hash` in `audit_logs`.
+6. **Evaluation Suite:** `backend/eval/copilot_tasks.json` defines `30` reference-verified tasks (`15` capability, `10` regression, `5` negative/adversarial), executed with `backend/scripts/31_copilot_faithfulness.py`.
 
 ---
 
-## 🌿 Environmental Standards & Demurrage Economic Modeling
+## Security & Audit Ledger
 
-### Carbon Accounting (GLEC Framework v3.2 & ISO 14083:2023)
-
-Trip emissions are metered using certified activity-based emission intensity factors across consignment mass $m$ (metric tonnes) and effective distance $d_k$ (kilometers):
-
-$$E_{\text{trip}} = \sum_{k=1}^K \big( m \cdot d_k \cdot EF_k \big) \quad [\text{g CO}_2\text{e}]$$
-
-- **Air Cargo (Dedicated Freighter Jet):** $602.0\text{ g CO}_2\text{e/t-km}$
-- **Highway Trucking (Heavy Articulated Diesel >32t):** $62.0\text{ g CO}_2\text{e/t-km}$
-- **Freight Rail (Electrified Heavy-Haul DFC):** $28.0\text{ g CO}_2\text{e/t-km}$
-- **Ocean Container Shipping (Post-Panamax Container Vessel):** $8.0\text{ g CO}_2\text{e/t-km}$
-
-### Progressive Demurrage & SLA Penalty Formulation
-
-Total landed consignment cost integrates freight tariffs, customs duties, insurance, carbon penalties, and progressive port demurrage $D(t_{\text{dwell}})$:
-
-$$C_{\text{total}} = C_{\text{freight}} + C_{\text{terminal}} + C_{\text{customs}} + C_{\text{insurance}} + C_{\text{carbon}} + D(t_{\text{dwell}})$$
-
-Port demurrage and yard detention follow a progressive piecewise tariff:
-
-$$D(t) = \begin{cases} 
-\$0 & \text{for } t \le 3\text{ days (Contractual Free Time)} \\
-\$150 \cdot (t - 3) & \text{for } 3 < t \le 7\text{ days (Standard Port Detention)} \\
-\$600 + \$300 \cdot (t - 7) & \text{for } 7 < t \le 14\text{ days (Escalated Congestion)} \\
-\$2,700 + \$450 \cdot (t - 14) & \text{for } t > 14\text{ days (Critical Terminal Blockade)}
-\end{cases}$$
-
-### Automated UNCTAD Red Sea Disruption Drill (`scripts/24_red_sea_drill.py`)
-
-When the Bab-el-Mandeb strait is closed, vessels must divert around the Cape of Good Hope. NexaFreight's automated continuous integration test verifies detour distance ratios against official UNCTAD (2024) maritime benchmarks:
-
-| Trade Corridor | Suez Passage | Cape Detour | Distance Ratio | UNCTAD Benchmark | Test Status |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Nhava Sheva (INJNP) $\rightarrow$ Rotterdam (NLRTM)** | 6,376 nm | 10,901 nm | **1.710** | Ref: $1.72 \pm 0.15$ (+201.5 hrs) | **PASS** |
-| **Mundra (INMUN) $\rightarrow$ Rotterdam (NLRTM)** | 6,314 nm | 11,015 nm | **1.744** | Ref: $1.72 \pm 0.15$ (+209.9 hrs) | **PASS** |
-| **Singapore (SGSIN) $\rightarrow$ Rotterdam (NLRTM)** | 8,388 nm | 10,434 nm | **1.244** | Ref: $1.25 \pm 0.08$ (+83.4 hrs) | **PASS** |
-
-**Emergency Sea-Air Hybrid Corridor:** Offloading cargo at Port of Salalah (Oman), bonded trucking to Dubai World Central (DWC), and chartering widebody airfreight to Frankfurt (FRA) reduces transit duration from **34.2 days** (Cape detour) to **8.4 days** (saving 25.8 days) at an incremental freight cost of **$2.40/kg**, avoiding millions of dollars in factory stoppage penalties.
+- **Non-Root Container:** `docker/Dockerfile.backend` creates and runs as system user `nexafreight` (`UID 10001`, `GID 10001`).
+- **Audit Log Truncation Guard:** Alembic migration `c3d4e5f6a7b8` installs statement-level trigger `trg_audit_logs_no_truncate` on PostgreSQL to block `TRUNCATE TABLE audit_logs`.
+- **Auth & Secret Hygiene:** JWT auth with `JWT_SECRET` required (≥32 bytes in production, insecure defaults rejected). Never commit `.env` files, API keys, or DB passwords.
+- **SSE Protection:** Stream endpoints use short-lived ephemeral tickets rather than long-lived bearer tokens in URLs.
 
 ---
 
-## 🤖 Machine Learning Engine & Leakage Auditing
+## Database Setup & Free-Tier Hosting
 
-NexaFreight incorporates three production machine learning models backed by strict feature store contracts (`backend/src/nexafreight/ml/`):
-
-### 1. LightGBM Binary Delay Risk Classifier
-- Evaluates 14 route, financial, and seasonal features to predict probability $P(\text{Delay}) \in [0.0, 1.0]$.
-- **Target Leakage Discovery:** Univariate feature importance revealed that administrative planning variable `scheduled_shipping_days` yielded an apparent ROC-AUC of **0.7289** (>92% of learnable variance).
-- **1,000-Iteration Bootstrap Validation:** Ablating administrative features yielded a paired $\Delta\text{ROC-AUC}$ 95% Confidence Interval of $[-0.0075, +0.0044]$ crossing zero, proving that additional sensor features offered zero statistical lift on synthetic data and exposing synthetic generation leakage.
-- **External Real-World Validation (Olist Corpus — 96,470 Deliveries):** On the authentic Brazilian E-Commerce logistics dataset, 5-fold stratified cross-validation achieved **91.89% ± 0.04% classification accuracy**, **0.7641 ± 0.0044 ROC-AUC**, and **Brier loss of 0.0678**, proving outstanding predictive capability on un-leaked physical data.
-- **Threshold Optimization:** Calibrated via Youden's $J$ statistic ($J = \text{TPR} - \text{FPR}$) to optimal threshold $\tau^* = 0.5746$.
-
-### 2. LightGBM Quantile ETA Regressor & Monotonic Repair
-- Predicts asymmetric arrival windows at percentiles $P_{10}$, $P_{50}$, and $P_{85}$ by minimizing check loss:
-
-$$L_q(y, \hat{y}) = \max\big( q(y - \hat{y}), \, (1-q)(\hat{y} - y) \big)$$
-
-- **PAVA Monotonic Correction:** Eliminates quantile crossing anomalies ($\hat{y}_{0.85} < \hat{y}_{0.50}$) using the Pool Adjacent Violators Algorithm (PAVA), achieving **100.0% monotonic consistency**.
-- **Empirical Coverage Calibration:** Evaluated against 8,109 holdout rows: $P_{10}$ coverage = 9.66% (nominal 10%), $P_{50}$ coverage = 51.77% (nominal 50%), and $P_{85}$ coverage = 83.66% (nominal 85%), providing statistically dependable risk intervals.
-
-### 3. Weekly Corridor Demand Forecasting (StatsForecast AutoETS)
-- Evaluated over a strict 13-week holdout horizon (2017-W44 to 2018-W04) across 79 high-volume freight lanes.
-- Achieved Weighted Absolute Percentage Error (**WAPE**) of **32.16%** compared to **44.02%** for a 4-week SeasonalNaive baseline, representing a **+26.94% relative forecasting improvement**.
+- **Local Development:** Leave `DATABASE_URL` unset to use SQLite (`./data/nexafreight.db`).
+- **Production Postgres (Recommended Free Tier):** Follow [**docs/SUPABASE_MIGRATION.md**](docs/SUPABASE_MIGRATION.md) to deploy on **Supabase Free** (`500 MB` storage, no compute-hour cap).
+  - **Why not Neon Free with live polling?** Continuous frontend polling, health checks, and background scheduler sweeps prevent scale-to-zero and quickly exhaust Neon Free's monthly CU-hour quota.
+  - Note: Supabase Free pauses after `7` days of zero activity; normal demo traffic or the weekly backup in the migration guide keeps it active.
+- **Row-Count Verification:** Use `backend/scripts/verify_db_counts.py` to compare SQLite and Postgres row counts without printing credentials.
 
 ---
 
-## 🧠 AI Operations Copilot Cascade & Guardrails
+## Quick Start
 
-To prevent LLM hallucination of financial costs, maritime schedules, and fleet-wide KPIs, the NexaFreight AI Copilot (`backend/src/nexafreight/services/copilot.py`) executes a governed tri-tier cascading and semantic SQL architecture:
+Branch: **`main`**.
 
-```
-[ Operator Inquiry ] ───> [ 1. Refusal & Scope Guard ] ──(Restricted / Unsafe)──> [ Deterministic Refusal ]
-                                    │                                               (SHA-256 Audit Logged)
-                                    ▼
-                     [ 2. SemanticQuerySpec Extraction ]
-                        Fast-path deterministic intent parser (0.2 ms) OR
-                        GroqAdapter / GeminiAdapter (google-genai) strict JSON Schema
-                                    │
-                                    ▼
-                     [ 3. Governed Compilation & AST Gate ]
-                        Registry: backend/semantic/nexafreight_semantic.yaml
-                        Compiler: semantic_compiler.py (SemanticQuerySpec -> SQL)
-                        AST Guard: sql_guard.py (sqlglot AST + ALLOWED_FUNCTIONS allowlist)
-                                    │
-                                    ▼
-                     [ 4. Read-Only Bounded DB Execution ]
-                        semantic_executor.py (execute_guarded_query):
-                        PostgreSQL READ ONLY + 3000ms timeout | SQLite PRAGMA query_only
-                                    │
-                                    ▼
-                     [ 5. Synthesis, Rules Fallback & SHA-256 Audit ]
-                        Groq Llama 3.3 70B -> Gemini 2.5 Flash -> Deterministic Rules
-                        Full SHA-256 prompt/output hashing in audit_logs
+### Windows PowerShell 5.1
+
+```powershell
+git clone https://github.com/rajmontana/NexaFreight.git
+Set-Location "NexaFreight"
+
+# Backend setup
+Set-Location "backend"
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env  # Fill JWT_SECRET and optional API keys locally
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe scripts\seed_user.py
+
+# Backend tests
+.\.venv\Scripts\python.exe -m pytest -q
+
+# Frontend setup & tests
+Set-Location "..\frontend"
+npm install
+npm test
+
+# Start dev servers (in separate terminals)
+# Terminal 1 (from repo root):
+.\backend\.venv\Scripts\uvicorn.exe nexafreight.main:app --app-dir backend/src --host 0.0.0.0 --port 8000 --reload
+# Terminal 2 (from frontend/):
+npm run dev
 ```
 
-- **Governed Semantic Registry (`backend/semantic/nexafreight_semantic.yaml`):** Defines allowlisted entities, columns, join paths, KPI metrics, `default_active_filters` (excluding `HISTORICAL` provenance by default), and `forbidden_tables`/`forbidden_columns` (`users`, `audit_logs`, credentials).
-- **Deterministic Compiler (`backend/src/nexafreight/services/semantic_compiler.py`):** Compiles validated `SemanticQuerySpec` objects into parameterized SQL with fan-out conflict checks.
-- **AST & Function-Allowlist Guard (`backend/src/nexafreight/services/sql_guard.py`):** Parses every compiled or LLM-proposed SQL statement via `sqlglot`, rejecting DDL/DML/unions and enforcing `ALLOWED_FUNCTIONS` (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `COALESCE`, `ROUND`, `CAST`, `CASE`, `DATE_TRUNC`, `STRFTIME`).
-- **Read-Only Transaction Executor (`backend/src/nexafreight/services/semantic_executor.py`):** Re-validates the AST via `execute_guarded_query` and executes inside `SET LOCAL TRANSACTION READ ONLY` + `SET LOCAL statement_timeout = '3000ms'` on PostgreSQL (or `PRAGMA query_only = ON` on SQLite).
-- **Strict JSON Schema LLM Adapters (`groq.py`, `gemini.py`):** `GroqAdapter` and `GeminiAdapter` (`google-genai`) enforce strict Pydantic JSON Schema extraction with retry/fallback and zero-exception degradation.
-- **Full SHA-256 `audit_logs` Coverage:** Every Copilot interaction (shipment queries, network semantic SQL, refusals, and rules fallbacks) records SHA-256 input/output hashes in `audit_logs`.
-- **30-Task Reference-Verified Benchmark (`backend/eval/copilot_tasks.json` + `backend/scripts/31_copilot_faithfulness.py`):** Evaluates 30 ground-truth tasks (shipment KPIs, network aggregations, adversarial SQL/PII refusals, and numeric faithfulness grounding).
-
----
-
-## 🔒 Systems Security, Governance & Ledger Immutability
-
-NexaFreight underwent a comprehensive **22-point technical systems audit** across Security (SEC), Deployment (DEP), Documentation (DOC), and Machine Learning (ML):
-
-1. **WORM Database Ledger Immutability:**
-   - Additive Alembic migration `c3d4e5f6a7b8` deployed statement-level trigger `trg_audit_logs_no_truncate`.
-   - Any SQL attempt to execute `TRUNCATE TABLE audit_logs` is intercepted and raises PostgreSQL exception **ERRCODE P0001**, permanently protecting regulatory evidence.
-2. **Cryptographic SHA-256 Hash Chaining:**
-   - Every operational audit log row records a cryptographic digest incorporating the preceding entry's hash:
-     $$H_i = \text{SHA256}\big( H_{i-1} \parallel \text{user\_id} \parallel \text{action} \parallel \text{timestamp} \parallel \text{payload\_hash} \big)$$
-3. **Attack Surface Pruning (65.6% Slashing):**
-   - Audited 32 frontend API route handlers; permanently deleted **21 dead, unauthenticated proxy stubs** (`/api/ai/*`, `/api/cyber-attacks`, `/api/radar`).
-   - Retained routes secured with mandatory Bearer JWT verification.
-4. **Container Privilege Isolation:**
-   - Hardened `backend/Dockerfile` and `docker/Dockerfile.backend` to execute exclusively under unprivileged user `nexafreight` (**UID 10001, GID 10001**), satisfying CIS Docker Benchmark 4.1.
-
----
-
-## 🧪 Automated Quality Gates & Test Suite Inventory
-
-The NexaFreight test harness is architected under a multi-tier testing pyramid balancing execution velocity with environment fidelity:
-
-```
-========================================================================================
-Test Suite & Quality Gate            Toolchain Engine         Verified Count & Outcome
-========================================================================================
-Backend Unit & Security Suite        Pytest 8.3 / AsyncIO     918 tests collected
-Frontend Component & Hook Suite      Vitest 2.1 / React 19    219 passed across 18 test files
-Copilot Faithfulness Benchmark       31_copilot_faithfulness    30/30 reference-verified tasks
-PostgreSQL 16 Service Container      GitHub Actions Suite     240+ integration tests green
-Container Privilege Isolation        CIS Docker 4.1           UID 10001 (system user)
-Secret Scanner Gate                  Gitleaks 8.18            Zero un-allowlisted credentials
-========================================================================================
-TOTAL AUTOMATED TEST VERIFICATIONS   1,137 Tests + 30 Eval    100% Pass Rate (0 Failures)
-========================================================================================
-```
-
----
-
-## 🚀 Quick Start & Companion Deployment Guide
-
-For exhaustive, copy-pasteable, zero-assumptions setup instructions covering both local desktop reproduction and production cloud deployment, refer to the dedicated companion document:
-
-### 📄 [**DEPLOYMENT.md — Complete Local & Cloud Deployment Runbook**](DEPLOYMENT.md)
-
-### Quick Local Clone & Run Summary:
+### Linux / macOS
 
 ```bash
-# 1. Clone repository and checkout hardened branch
 git clone https://github.com/rajmontana/NexaFreight.git
 cd NexaFreight
-git checkout hardening-final
 
-# 2. Setup Backend Virtual Environment
 cd backend
-python -m venv .venv
-# On Windows: .venv\Scripts\activate | On Linux/macOS: source .venv/bin/activate
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
-
-# 3. Configure Environment & Run Database Migrations
-cp .env.example .env
+cp .env.example .env  # Fill JWT_SECRET and optional API keys locally
 alembic upgrade head
-
-# 4. Bootstrap Default Users & Seed Fleet
 python scripts/seed_user.py
-python scripts/20_build_demo_world.py
+pytest -q
 
-# 5. Run Backend Automated Test Suite
-pytest -q  # Confirms 918 collected tests
-
-# 6. Setup and Start Frontend
 cd ../frontend
 npm install
-npm test -- --run  # Confirms 219 passed
-npm run dev        # Starts dashboard at http://localhost:3000
-
-# 7. Start Backend Server (from repo root)
-cd ..
-uvicorn nexafreight.main:app --app-dir backend/src --host 0.0.0.0 --port 8000 --reload
+npm test
+npm run dev
 ```
 
 ---
 
-## ⚖️ License
+## Verification & Key Docs
 
-Distributed under the **MIT License**. See `LICENSE` for details.
+- [docs/SUPABASE_MIGRATION.md](docs/SUPABASE_MIGRATION.md) — recommended free-tier PostgreSQL setup, migration, backups, and Render env checklist.
+- [backend/eval/FINAL_METRICS.md](backend/eval/FINAL_METRICS.md) — sealed Oct 29, 2026 baseline metrics (DataCo, AutoETS, GLEC factors).
+- [backend/eval/LEAKAGE_AND_QUANTILE_AUDIT.md](backend/eval/LEAKAGE_AND_QUANTILE_AUDIT.md) — full delay classifier leakage audit and ETA quantile resolution.
+- [backend/eval/co2_basis.md](backend/eval/co2_basis.md) — declared CO2 emission factor basis and road `-16.2%` deviation note.
+- [backend/eval/references.yaml](backend/eval/references.yaml) — external reference anchors for FX, freight, demurrage, SLA LD, CO2, and committed ML metrics.
+- [docs/FINAL_AUDIT_REPORT.md](docs/FINAL_AUDIT_REPORT.md) — archived Oct 29, 2026 release audit snapshot (superseded values noted in banner).
+- [docs/parameters.md](docs/parameters.md) — archived parameter table (live values in `params.py` + DB).
+- [docs/nexafreight_upgrade.md](docs/nexafreight_upgrade.md) — archived copilot upgrade plan (Phases 1–3 shipped Dec 8–9, 2026).
+
+---
+
+## License
+
+Distributed under the **MIT License**. See [LICENSE](LICENSE) for details.

@@ -129,6 +129,9 @@ async def test_nightly_200_runs_all_jobs_and_persists(client: AsyncClient, db_se
         
         report = data["report"]
         assert report["fx"]["status"] == "ok"
+        assert "fx.usd_inr=87.4200" in report["fx"]["detail"]
+        assert "prev=None" in report["fx"]["detail"]
+        assert "drift=N/A" in report["fx"]["detail"]
         assert report["gdacs"]["status"] == "ok"
         assert report["weather"]["status"] == "ok"
         

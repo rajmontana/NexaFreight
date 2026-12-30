@@ -325,7 +325,7 @@ async def _create_divert_option(
             circuity = params.get_float(f"mode.circuity.{mode.lower()}")
             speed = params.get_float(f"mode.speed.{mode.lower()}")
             total_km = direct_km * circuity
-            time_delta = (total_km / speed) if speed > 0 else (remaining_km / 50.0)
+            time_delta = (total_km / speed) if speed > 0 else 0.0
             cost_factor = total_km / max(1.0, remaining_km)
             co2_factor = total_km / max(1.0, remaining_km)
             option_key = "DIVERT_GENERIC"
@@ -493,41 +493,68 @@ async def _create_recovery_options(
             priority=ShipmentPriority.EXPRESS,
             plan_type=PlanType.RECOVERY,
             cargo_weight_kg=weight_t * 1000.0,
-            persist=True,
+            persist=False,
             top_k=2,
         )
+
+        remaining_km, current_mode = _remaining_leg_metrics(shipment)
+        baseline_freight = _freight_for(current_mode, remaining_km, weight_t)
+        baseline_co2 = _co2_for(current_mode, remaining_km, weight_t)
+        base_eta = latest_planned_arrival(shipment)
+        if base_eta is not None and base_eta.tzinfo is None:
+            base_eta = base_eta.replace(tzinfo=UTC)
 
         recovery_options: list[RerouteOption] = []
         for i, itin in enumerate(results[:2], start=1):
             revised_eta = itin.legs[-1].arrival_at if itin.legs else None
+            if revised_eta is not None and revised_eta.tzinfo is None:
+                revised_eta = revised_eta.replace(tzinfo=UTC)
             sla_penalty, breaches = _score_sla(orders, revised_eta)
+            cost_delta = itin.total_cost_usd - baseline_freight
+            co2_delta = itin.total_co2_kg - baseline_co2
+            carbon_cost = calculate_co2_cost(co2_delta)
+            added_hours = (
+                max(0.0, (revised_eta - base_eta).total_seconds() / 3600.0)
+                if (revised_eta is not None and base_eta is not None)
+                else 0.0
+            )
+            demurrage = estimate_demurrage(shipment, added_hours)
+            total_impact = cost_delta + sla_penalty + demurrage + carbon_cost
             modes = " + ".join(sorted({leg.mode for leg in itin.legs}))
             key = f"RECOVERY_PLAN_{i}"
+            template_legs = [
+                {"mode": leg.mode, "to": leg.to_locode} for leg in itin.legs
+            ]
             recovery_options.append(
                 RerouteOption(
                     option_key=key,
-                    action=DecisionAction.DIVERT,
+                    action=DecisionAction.REROUTE,
                     display_name=f"Recovery Route {i} ({modes})",
                     description=(
                         f"Planner-generated recovery: {modes} route from {origin_locode}→{dest_locode}. "
-                        f"Cost ${itin.total_cost_usd:,.0f} · {itin.total_time_h:.0f}h · "
+                        f"Total ${itin.total_cost_usd:,.0f} (Δ ${cost_delta:+,.0f}) · {itin.total_time_h:.0f}h · "
                         f"{itin.total_co2_kg:.0f} kg CO₂ (DERIVED — planner scored)"
                     ),
                     revised_eta=revised_eta,
-                    cost_delta_usd=itin.total_cost_usd,
+                    cost_delta_usd=cost_delta,
                     sla_penalty_usd=sla_penalty,
-                    demurrage_usd=0.0,
-                    carbon_cost_usd=0.0,
-                    co2_delta_kg=itin.total_co2_kg,
+                    demurrage_usd=demurrage,
+                    carbon_cost_usd=carbon_cost,
+                    co2_delta_kg=co2_delta,
                     sla_breaches=breaches,
-                    total_impact_usd=round(itin.total_cost_usd + sla_penalty, 2),
+                    total_impact_usd=round(total_impact, 2),
                     assumptions=[
-                        f"DERIVED — computed by schedule-aware multimodal planner (seed={None}).",
+                        "DERIVED — computed by schedule-aware multimodal planner.",
                         f"Reliability score: {itin.reliability_score:.0%}.",
                         f"Objective weights: {itin.objective_weights}.",
+                        "Deltas computed against remaining planned leg baseline; carbon priced at CBAM rate.",
                         "All segment speeds and costs sourced from parameter tables (no hardcoded empirical values).",
                     ],
-                    route_template={"plan_type": "RECOVERY", "rank": itin.rank},
+                    route_template={
+                        "legs": template_legs,
+                        "plan_type": "RECOVERY",
+                        "rank": itin.rank,
+                    },
                 )
             )
         return recovery_options

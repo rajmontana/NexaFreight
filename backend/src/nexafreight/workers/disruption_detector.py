@@ -13,11 +13,14 @@ Cron: hour=6 daily. max_instances=1, coalesce=True.
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 from datetime import UTC, datetime
 
 from sqlalchemy import select
 
+from nexafreight.config import get_settings
 from nexafreight.enums import (
     AlertStatus,
     DisruptionStatus,
@@ -25,7 +28,7 @@ from nexafreight.enums import (
     LegStatus,
     TransportMode,
 )
-from nexafreight.models import Disruption, Leg
+from nexafreight.models import Disruption, Leg, Location, PositionReport
 from nexafreight.services.alert_engine import process_disruption
 from nexafreight.services.disruption_detector import (
     DetectionCandidate,
@@ -38,20 +41,164 @@ logger = logging.getLogger(__name__)
 JOB_ID = "nexafreight_disruption_detector"
 SCHEDULER_INTERVAL_MINUTES = 15
 
+_EARTH_RADIUS_KM = 6371.0
 
-def _simulate_live_progress(leg: Leg) -> float | None:
-    """Actual-progress source for a live leg.
 
-    Real AIS-driven progress belongs to the position pipeline; this worker's
-    delay signal comes from the AIS listener writing PositionReports. Here we
-    approximate progress from actual departure + adjacent telemetry when
-    present, else None (no signal — skipped).
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Great-circle distance in km between two WGS84 points."""
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlmb = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlmb / 2.0) ** 2
+    return _EARTH_RADIUS_KM * 2.0 * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _extract_route_coords(raw_geometry: str | None) -> list[tuple[float, float]]:
+    """Extract ordered (lon, lat) coordinates from GeoJSON route geometry."""
+    if not raw_geometry:
+        return []
+    try:
+        parsed = json.loads(raw_geometry)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(parsed, dict):
+        return []
+
+    geo_type = parsed.get("type")
+    raw_coords: list = []
+    if geo_type == "LineString":
+        raw_coords = parsed.get("coordinates") or []
+    elif geo_type == "MultiLineString":
+        for line in parsed.get("coordinates") or []:
+            if isinstance(line, list):
+                raw_coords.extend(line)
+    elif geo_type == "Feature":
+        geom = parsed.get("geometry")
+        if isinstance(geom, dict):
+            return _extract_route_coords(json.dumps(geom))
+    elif geo_type == "FeatureCollection":
+        for feat in parsed.get("features") or []:
+            if isinstance(feat, dict):
+                coords = _extract_route_coords(json.dumps(feat))
+                if len(coords) >= 2:
+                    return coords
+
+    coords: list[tuple[float, float]] = []
+    for pt in raw_coords:
+        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+            lon, lat = pt[0], pt[1]
+            if (
+                isinstance(lon, (int, float))
+                and isinstance(lat, (int, float))
+                and math.isfinite(lon)
+                and math.isfinite(lat)
+            ):
+                coords.append((float(lon), float(lat)))
+    return coords
+
+
+def _progress_along_polyline(
+    coords: list[tuple[float, float]], lat: float, lon: float
+) -> float | None:
+    """Project (lat, lon) onto a polyline and return fractional progress in [0, 1]."""
+    if len(coords) < 2:
+        return None
+    seg_lengths = [
+        _haversine_km(lat1, lon1, lat2, lon2)
+        for (lon1, lat1), (lon2, lat2) in zip(coords, coords[1:])
+    ]
+    total_km = sum(seg_lengths)
+    if not math.isfinite(total_km) or total_km <= 0.0:
+        return None
+
+    best_dist_sq = math.inf
+    best_along_km = 0.0
+    cum_km = 0.0
+    ref_cos = math.cos(math.radians(lat))
+
+    for (lon1, lat1), (lon2, lat2), seg_km in zip(coords, coords[1:], seg_lengths):
+        dx = (lon2 - lon1) * ref_cos
+        dy = lat2 - lat1
+        seg_sq = dx * dx + dy * dy
+        if seg_sq <= 0.0:
+            t = 0.0
+        else:
+            px = (lon - lon1) * ref_cos
+            py = lat - lat1
+            t = max(0.0, min(1.0, (px * dx + py * dy) / seg_sq))
+        proj_x = dx * t
+        proj_y = dy * t
+        dist_sq = ((lon - lon1) * ref_cos - proj_x) ** 2 + ((lat - lat1) - proj_y) ** 2
+        if dist_sq < best_dist_sq:
+            best_dist_sq = dist_sq
+            best_along_km = cum_km + seg_km * t
+        cum_km += seg_km
+
+    return max(0.0, min(1.0, best_along_km / total_km))
+
+
+async def _compute_progress_from_position(session, leg: Leg) -> float | None:
+    """Compute actual progress [0, 1] from the latest PositionReport for ``leg``.
+
+    Returns None when no PositionReport telemetry exists or coordinates are
+    insufficient to compute a valid progress fraction (never fabricates 0.0).
     """
-    if leg.sequence_number == 1 and str(leg.status) == LegStatus.IN_PROGRESS:
-        # Only leg-1 has position telemetry in the current build (see mock feed);
-        # deeper legs stay silent rather than fabricating a signal.
-        return 0.0
-    return None
+    report = (
+        await session.execute(
+            select(PositionReport)
+            .where(PositionReport.leg_id == leg.id)
+            .order_by(PositionReport.reported_at.desc(), PositionReport.id.desc())
+            .limit(1)
+        )
+    ).scalars().first()
+    if report is None:
+        return None
+
+    lat = report.latitude
+    lon = report.longitude
+    if (
+        lat is None
+        or lon is None
+        or not math.isfinite(lat)
+        or not math.isfinite(lon)
+    ):
+        return None
+
+    coords = _extract_route_coords(leg.route_geometry_json)
+    if len(coords) >= 2:
+        return _progress_along_polyline(coords, float(lat), float(lon))
+
+    if leg.origin_id is None or leg.destination_id is None:
+        return None
+    origin = await session.get(Location, leg.origin_id)
+    dest = await session.get(Location, leg.destination_id)
+    if origin is None or dest is None:
+        return None
+    if (
+        origin.latitude is None
+        or origin.longitude is None
+        or dest.latitude is None
+        or dest.longitude is None
+    ):
+        return None
+    if not (
+        math.isfinite(origin.latitude)
+        and math.isfinite(origin.longitude)
+        and math.isfinite(dest.latitude)
+        and math.isfinite(dest.longitude)
+    ):
+        return None
+
+    total_km = _haversine_km(origin.latitude, origin.longitude, dest.latitude, dest.longitude)
+    if not math.isfinite(total_km) or total_km <= 0.0:
+        return None
+    d_from_origin = _haversine_km(origin.latitude, origin.longitude, float(lat), float(lon))
+    d_to_dest = _haversine_km(float(lat), float(lon), dest.latitude, dest.longitude)
+    denom = d_from_origin + d_to_dest
+    if not math.isfinite(denom) or denom <= 0.0:
+        return None
+    return max(0.0, min(1.0, d_from_origin / denom))
 
 
 async def check_shipments(session, now=None) -> dict:
@@ -112,11 +259,10 @@ async def check_shipments(session, now=None) -> dict:
 async def check_vessel_delays(session, now=None, *, progress_fn=None) -> dict:
     """Job 2: vessel delay scan over live sea legs (actual vs planned progress).
 
-    ``progress_fn`` is injectable for tests (defaults to
-    ``_simulate_live_progress``).
+    ``progress_fn`` is injectable for tests; when omitted, actual progress is
+    derived from the latest ``PositionReport`` telemetry for each leg (legs
+    without telemetry are skipped rather than fabricating a delay signal).
     """
-    progress_fn = progress_fn or _simulate_live_progress
-
     live_legs = (
         (
             await session.execute(
@@ -133,7 +279,10 @@ async def check_vessel_delays(session, now=None, *, progress_fn=None) -> dict:
     created = 0
     ontrack = 0
     for leg in live_legs:
-        actual_progress = progress_fn(leg)
+        if progress_fn is not None:
+            actual_progress = progress_fn(leg)
+        else:
+            actual_progress = await _compute_progress_from_position(session, leg)
         if actual_progress is None:
             ontrack += 1
             continue
@@ -172,6 +321,7 @@ async def check_vessel_delays(session, now=None, *, progress_fn=None) -> dict:
 
 def register_jobs(scheduler, session_factory) -> None:
     """Wire both scans into an APScheduler instance (id=JOB_ID)."""
+    interval_minutes = get_settings().disruption_detector_interval_minutes
 
     async def _run_congestion() -> None:
         async with session_factory() as session:
@@ -193,7 +343,7 @@ def register_jobs(scheduler, session_factory) -> None:
     scheduler.add_job(
         _run_vessel_delay,
         "interval",
-        minutes=SCHEDULER_INTERVAL_MINUTES,
+        minutes=interval_minutes,
         id=f"{JOB_ID}_vessel_delay",
         max_instances=1,
         coalesce=True,

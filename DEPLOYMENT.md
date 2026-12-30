@@ -69,13 +69,13 @@ This document establishes the **unified, non-repudiable engineering runbook** fo
 
 This runbook is the **definitive, all-in-one technical manual** designed to enable any academic committee member, technical evaluator, or software engineer to independently reproduce every numerical result, algorithmic claim, automated test, and deployment architecture of the **NexaFreight Autonomous Logistics Control Tower**.
 
-NexaFreight solves global supply chain opacity, batch EDI latency (4–12h delays inducing dark corridors), and compounding demurrage ($150–$450/day per container) by providing a continuous, closed-loop cyber-physical system:
+NexaFreight solves global supply chain opacity, batch EDI latency (4–12h delays inducing dark corridors), and compounding demurrage (4 free days, INR 5,500/container/day converted via `fx.usd_inr`, doubling after 7 billable days) by providing a continuous, closed-loop cyber-physical system:
 - **Heterogeneous IoT Ingestion:** Live maritime AIS VHF transponders, aviation ADS-B Mode S squitters, and highway CAN telematics.
 - **Resilient 4-Stage Fallback:** Live Stream $\rightarrow$ In-Memory Ring Buffer Replay $\rightarrow$ Spherical Geodesic Dead-Reckoning $\rightarrow$ Static Port Anchor.
-- **High-Performance Tactical Globe:** MapLibre GL and HTML5 Canvas with spatial quadtree hit-testing, sustaining **60 FPS** across 2,740 concurrent entities.
-- **Operations Research Routing:** Exact Multi-Objective Shortest Path (MOSP) Pareto optimization over directed multigraph $G=(V, E, M)$ balancing freight tariffs, transit duration, progressive demurrage, and GLEC v3.2 carbon emissions.
-- **Predictive Machine Learning:** LightGBM delay risk classifier (Youden's $J$ threshold calibration $\tau^* = 0.5746$, 91.89% accuracy on 96,470 Olist deliveries, 1,000-sample bootstrap target leakage audit); LightGBM Quantile ETA regressor (PAVA monotonic repair); StatsForecast AutoETS demand forecasting (WAPE 32.16%).
-- **AI Operations Copilot Cascade:** Tri-tier execution: Deterministic Regex/SQL (0.2 ms) $\rightarrow$ Groq LPU Llama 3.3 70B (420 ms) $\rightarrow$ Google Gemini Flash $\rightarrow$ Domain Rules.
+- **High-Performance Tactical Globe:** deck.gl `GlobeView` + MapLibre GL supporting concurrent multimodal entities.
+- **Operations Research Routing:** Exact Multi-Objective Shortest Path (MOSP) Pareto optimization over directed multigraph $G=(V, E, M)$ balancing freight tariffs, transit duration, progressive demurrage, and GLEC v3 default CO₂ factors (`SEA 8.0`, `ROAD 62.0`, `RAIL 28.0`, `AIR 602.0` g CO₂/t-km).
+- **Predictive Machine Learning:** LightGBM delay risk classifier trained on DataCo service-class orders (`binary_logloss`, `best_iteration=15`, test ROC-AUC `0.7317`, PR-AUC `0.7949`, Brier `0.1964`, ECE `0.0071`; see `backend/eval/LEAKAGE_AND_QUANTILE_AUDIT.md` for synthetic-label caveats); empirical `LANE_QUANTILES_TABLE` ETA bands (P10/P50/P85, `DERIVED`); StatsForecast AutoETS demand forecasting (WAPE `32.16%`).
+- **AI Operations Copilot Cascade:** Tri-tier execution: Governed Semantic SQL / Deterministic parser $\rightarrow$ Groq (`qwen/qwen3.8-27b`) $\rightarrow$ Google Gemini (`gemini-3.5-flash-lite` / `gemini-3.5-flash`) $\rightarrow$ Domain Rules.
 - **Cryptographic Immutability:** PostgreSQL statement-level trigger `trg_audit_logs_no_truncate` raising `ERRCODE P0001` on TRUNCATE, linear SHA-256 hash chaining, and non-root Docker execution (UID 10001).
 
 ---

@@ -1,5 +1,5 @@
 """Validation matrix (Task 17, P1): ONE implementation of the reference
-checks, consumed by BOTH `eval/validate.py` (CLI gate) and the public
+checks, consumed by BOTH `eval/validate.py` (CLI gate) and the authenticated
 `GET /api/health/validation` endpoint that feeds the /validation page.
 
 Extracted verbatim from validate.py's static + artifact layers so the CLI,
@@ -68,6 +68,9 @@ def build_static_matrix(refs: dict[str, Any]) -> list[dict[str, Any]]:
         _row("insurance air", INSURANCE_PCT_BY_MODE["AIR"], r("insurance_pct_air")["value"], r("insurance_pct_air")["check"]["abs"]),
         _row("insurance uplift", INSURED_VALUE_UPLIFT, r("insurance_uplift")["value"], r("insurance_uplift")["check"]["abs"]),
         _row("sea CO2 EF g/tkm", CO2_G_PER_T_KM["SEA"], r("sea_co2_ef_g_per_tkm")["value"], r("sea_co2_ef_g_per_tkm")["check"]["abs"]),
+        _row("road CO2 EF g/tkm", CO2_G_PER_T_KM["ROAD"], r("road_co2_ef_g_per_tkm")["value"], r("road_co2_ef_g_per_tkm")["check"]["abs"]),
+        _row("rail CO2 EF g/tkm", CO2_G_PER_T_KM["RAIL"], r("rail_co2_ef_g_per_tkm")["value"], r("rail_co2_ef_g_per_tkm")["check"]["abs"]),
+        _row("air CO2 EF g/tkm", CO2_G_PER_T_KM["AIR"], r("air_co2_ef_g_per_tkm")["value"], r("air_co2_ef_g_per_tkm")["check"]["abs"]),
         _row("carbon price $/kg", FALLBACK_DEFAULTS["carbon.price_usd_per_kg"], r("carbon_price_usd_per_kg")["value"], r("carbon_price_usd_per_kg")["check"]["abs"]),
         _row("congestion tier warn", FALLBACK_DEFAULTS["disruption.congestion.ratio_warn"], refs["disruption_congestion_tiers"]["warn"]["value"], refs["disruption_congestion_tiers"]["warn"]["check"]["abs"]),
         _row("congestion tier critical", FALLBACK_DEFAULTS["disruption.congestion.ratio_critical"], refs["disruption_congestion_tiers"]["critical"]["value"], refs["disruption_congestion_tiers"]["critical"]["check"]["abs"]),

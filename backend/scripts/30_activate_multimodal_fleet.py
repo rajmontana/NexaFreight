@@ -22,7 +22,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from sqlalchemy import bindparam, create_engine, select, text
+from sqlalchemy import bindparam, create_engine, text
 
 ROAD_CORRIDOR_IDS: tuple[int, ...] = (59, 75, 97, 105, 141, 176)
 AIR_CORRIDOR_IDS: tuple[int, ...] = (60, 64, 93, 126, 131, 177)
@@ -628,8 +628,22 @@ def seed_active_disruptions_and_alerts(conn, now: datetime):
                         "penalty_usd": round(pen, 2)
                     })
 
+            from nexafreight.services.financial_engine import (
+                DEMURRAGE_DAILY_RATE,
+                DEMURRAGE_FREE_DAYS,
+                calculate_demurrage,
+            )
+
             delay_days = math.ceil(delay_h / 24.0)
-            demurrage = max(0, delay_days - 4) * 62.50 * 2.0
+            cc_row = conn.execute(
+                text("SELECT container_count FROM shipments WHERE id = :sid"),
+                {"sid": s_id},
+            ).fetchone()
+            container_count = int(cc_row[0]) if cc_row and cc_row[0] else 2
+            demurrage = (
+                calculate_demurrage(delay_days, DEMURRAGE_FREE_DAYS, DEMURRAGE_DAILY_RATE)
+                * container_count
+            )
             exposure = total_penalty + demurrage
             severity = "CRITICAL" if exposure >= 10000.0 else "HIGH" if exposure >= 2500.0 else "MEDIUM" if breaches else "LOW"
 

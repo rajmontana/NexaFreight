@@ -18,10 +18,9 @@ Per shipment two financial states:
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
@@ -52,7 +51,6 @@ from nexafreight.services.alert_engine import (
 from nexafreight.services.financial_engine import (
     CARBON_COST_PER_KG,
     CO2_G_PER_T_KM,
-    DEMURRAGE_DAILY_RATE,
     DEMURRAGE_FREE_DAYS,
     calculate_demurrage,
     calculate_freight_cost,
@@ -87,6 +85,10 @@ class ShipmentFinancialAggregate:
     pending_demurrage_est_usd: float  # projected demurrage exposure
     deadlines: list[datetime]  # order deadlines (window membership)
     provenance: str = "DERIVED"  # E12: bake-era (DERIVED/HISTORICAL) vs runtime (SIMULATED)
+    freight_cost_usd: float = 0.0
+    carbon_cost_usd: float = 0.0
+    realized_sla_usd: float = 0.0
+    realized_demurrage_usd: float = 0.0
 
 
 def window_stats(
@@ -146,7 +148,7 @@ def _shipment_freight_carbon(shipment) -> tuple[float, float]:
     from nexafreight.enums import LegStatus
 
     for leg in shipment.legs:
-        if str(leg.status) == LegStatus.REPLACED:
+        if str(leg.status) in (LegStatus.REPLACED, LegStatus.CANCELLED):
             continue
         km = leg.distance_km or 0.0
         mode = str(leg.transport_mode)
@@ -246,6 +248,10 @@ async def _build_aggregates(
                 pending_demurrage_est_usd=(dem_est if not decided else 0.0),
                 deadlines=[o.sla_deadline for o in shipment.orders],
                 provenance=str(shipment.provenance),
+                freight_cost_usd=freight,
+                carbon_cost_usd=carbon,
+                realized_sla_usd=(sla_est if decided else 0.0),
+                realized_demurrage_usd=(dem_est if decided else 0.0),
             )
         )
     return aggregates
@@ -263,13 +269,11 @@ async def _scorecard_payload(session: AsyncSession) -> AnalyticsFinancialRespons
 
     rows_out: list[AnalyticsFinancialRow] = []
     for a in aggregates:
-        freight = 0.0
-        carbon = 0.0
-        # Freight+carbon are the realized freight block; keep them surfaced.
-        sla = a.pending_sla_est_usd if not a.decided else 0.0
-        dem = a.pending_demurrage_est_usd if not a.decided else 0.0
-        realized = a.realized_cost_usd if a.decided else 0.0
-        total_costs = a.shipping_cost_usd + realized + sla + dem + freight + carbon
+        freight = a.freight_cost_usd
+        carbon = a.carbon_cost_usd
+        sla = a.realized_sla_usd if a.decided else a.pending_sla_est_usd
+        dem = a.realized_demurrage_usd if a.decided else a.pending_demurrage_est_usd
+        total_costs = a.shipping_cost_usd + sla + dem + freight + carbon
         margin = a.revenue_usd - total_costs
         rows_out.append(
             AnalyticsFinancialRow(
@@ -280,7 +284,7 @@ async def _scorecard_payload(session: AsyncSession) -> AnalyticsFinancialRespons
                 shipping_cost_usd=round(a.shipping_cost_usd, 2),
                 sla_penalty_usd=round(sla, 2),
                 demurrage_usd=round(dem, 2),
-                freight_cost_usd=round(freight + realized, 2),
+                freight_cost_usd=round(freight, 2),
                 carbon_cost_usd=round(carbon, 2),
                 total_costs_usd=round(total_costs, 2),
                 margin_usd=round(margin, 2),
@@ -361,7 +365,15 @@ async def summary(
 ) -> AnalyticsSummaryResponse:
     """Fleet-state summary (shipments by status, late orders, open alerts)."""
     shipments = list(
-        (await session.execute(select(Shipment).where(_active_world_filter()))).scalars().all()
+        (
+            await session.execute(
+                select(Shipment)
+                .options(selectinload(Shipment.origin), selectinload(Shipment.destination))
+                .where(_active_world_filter())
+            )
+        )
+        .scalars()
+        .all()
     )
     by_status: dict[str, int] = {}
     total_in_transit = 0
@@ -382,8 +394,8 @@ async def summary(
                 id=s.id,
                 status=st,
                 mode=str(s.primary_transport_mode),
-                origin=None,
-                destination=None,
+                origin=(s.origin.locode if s.origin is not None else None),
+                destination=(s.destination.locode if s.destination is not None else None),
             )
         )
 
@@ -412,7 +424,9 @@ async def summary(
         list(
             (
                 await session.execute(
-                    select(Alert).where(Alert.status == AlertStatus.OPEN)
+                    select(Alert)
+                    .join(Shipment, Alert.shipment_id == Shipment.id)
+                    .where(Alert.status == AlertStatus.OPEN, _active_world_filter())
                 )
             )
             .scalars()
@@ -467,7 +481,8 @@ async def sla_board(
         if eta is not None:
             if eta.tzinfo is None:
                 eta = eta.replace(tzinfo=UTC)
-            days_to_deadline = round((deadline - max(eta, now)).total_seconds() / 86400.0, 2)
+            ref_arrival = eta if str(s.status) == ShipmentStatus.DELIVERED else max(eta, now)
+            days_to_deadline = round((deadline - ref_arrival).total_seconds() / 86400.0, 2)
             if eta > deadline:
                 delay_days = round((eta - deadline).total_seconds() / 86400.0, 2)
         disrupted = any(
@@ -511,7 +526,9 @@ async def esg_rail(
         weight_t = max(1, s.container_count) * TONNES_PER_CONTAINER
         from nexafreight.enums import LegStatus
 
-        live_legs = [l for l in s.legs if str(l.status) != LegStatus.REPLACED]
+        live_legs = [
+            l for l in s.legs if str(l.status) not in (LegStatus.REPLACED, LegStatus.CANCELLED)
+        ]
         km = sum(l.distance_km or 0.0 for l in live_legs)
         mode = str(s.primary_transport_mode)
         breakdown[mode] = breakdown.get(mode, 0) + 1

@@ -669,10 +669,8 @@ async def shipment_financials(
     from nexafreight.services.financial_engine import (
         CARBON_COST_PER_KG,
         CO2_G_PER_T_KM,
-        SLA_PENALTY_PCT_PER_DAY,
         calculate_freight_cost,
-        calculate_sla_penalty,
-    calculate_sla_penalty_weekly,
+        calculate_sla_penalty_weekly,
         generate_pnl_snapshot,
     )
 
@@ -724,7 +722,11 @@ async def shipment_financials(
     weight_t = max(1, shipment.container_count) * TONNES_PER_CONTAINER
     freight = 0.0
     carbon = 0.0
+    from nexafreight.enums import LegStatus as _LegStatus
+
     for leg in shipment.legs:
+        if str(leg.status) in (_LegStatus.REPLACED, _LegStatus.CANCELLED):
+            continue
         km = leg.distance_km or 0.0
         mode = str(leg.transport_mode)
         freight += calculate_freight_cost(km, weight_t, mode)

@@ -41,7 +41,10 @@ async def test_t3_fx_job_upsert(db_session, monkeypatch):
         return {"rates": {"INR": 95.82}, "date": "2026-09-27"}
     monkeypatch.setattr("nexafreight.jobs.fx.get_json", mock_get_json)
     
-    await run_fx(db_session)
+    summary = await run_fx(db_session)
+    assert "fx.usd_inr=95.8200" in summary
+    assert "prev=85.0000" in summary
+    assert "drift=+10.8200 / +12.73%" in summary
     
     # Assert existing row updated
     row = (await db_session.execute(select(ParameterEmpirical).where(ParameterEmpirical.key == "fx.usd_inr"))).scalar_one()
@@ -51,6 +54,17 @@ async def test_t3_fx_job_upsert(db_session, monkeypatch):
     # Assert legacy deleted
     legacy = (await db_session.execute(select(ParameterEmpirical).where(ParameterEmpirical.key == "fx.usd.inr"))).scalar_one_or_none()
     assert legacy is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_rate", [float("nan"), float("inf"), 0.0, -85.0])
+async def test_fx_job_rejects_invalid_rate(db_session, monkeypatch, bad_rate):
+    async def mock_get_json(url: str) -> dict:
+        return {"rates": {"INR": bad_rate}, "date": "2026-09-27"}
+    monkeypatch.setattr("nexafreight.jobs.fx.get_json", mock_get_json)
+
+    with pytest.raises(ValueError, match="Invalid USD/INR FX rate"):
+        await run_fx(db_session)
 
 @pytest.mark.asyncio
 async def test_t4_alert_path(db_session, monkeypatch):

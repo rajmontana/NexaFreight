@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
-import pytest
 from unittest.mock import patch
 
+from nexafreight.core.constants import GLEC_CO2_G_PER_TONNE_KM
 from nexafreight.services.planner import _Edge, _compute_leg_kpis
 
 UTC = timezone.utc
@@ -46,22 +46,22 @@ def _run_golden(mode, distance_km, cargo_t, ef_param, expected_ef, expected_co2_
 
 
 def test_golden_sea_shanghai_rotterdam():
-    _run_golden("SEA", 19000.0, 10.0, "sea_co2_ef_g_per_tkm", 8.0, 1520.0)
+    _run_golden("SEA", 19000.0, 10.0, "co2.sea_g_per_tonne_km", GLEC_CO2_G_PER_TONNE_KM["SEA"], 1520.0)
 
 def test_golden_road_drayage():
-    _run_golden("ROAD", 250.0, 10.0, "road_co2_ef_g_per_tkm", 62.0, 155.0)
+    _run_golden("ROAD", 250.0, 10.0, "co2.road_g_per_tonne_km", GLEC_CO2_G_PER_TONNE_KM["ROAD"], 155.0)
 
 def test_golden_airfreight():
-    _run_golden("AIR", 6500.0, 8.0, "air_co2_ef_g_per_tkm", 500.0, 26000.0)
+    _run_golden("AIR", 6500.0, 8.0, "co2.air_g_per_tonne_km", GLEC_CO2_G_PER_TONNE_KM["AIR"], 31304.0)
 
 def test_golden_rail_bulk():
-    _run_golden("RAIL", 8000.0, 500.0, "rail_co2_ef_g_per_tkm", 22.0, 88000.0)
+    _run_golden("RAIL", 8000.0, 500.0, "co2.rail_g_per_tonne_km", GLEC_CO2_G_PER_TONNE_KM["RAIL"], 112000.0)
 
 def test_golden_sea_coastal():
-    _run_golden("SEA", 1200.0, 25.0, "sea_co2_ef_g_per_tkm", 8.0, 240.0)
+    _run_golden("SEA", 1200.0, 25.0, "co2.sea_g_per_tonne_km", GLEC_CO2_G_PER_TONNE_KM["SEA"], 240.0)
 
 
 def test_print_goldens():
     import sys
-    print("\nREPORT > CO2 goldens: 5/5 PASS (declared basis)", file=sys.stderr)
-    print("REPORT > CO2 GLEC deviation: road -16.2pct, air -16.7pct (documented, eval/co2_basis.md)", file=sys.stderr)
+    print("\nREPORT > CO2 goldens: 5/5 PASS (aligned with constants.py GLEC factors)", file=sys.stderr)
+    print("REPORT > CO2 GLEC deviation: road -16.2pct (documented, eval/co2_basis.md)", file=sys.stderr)

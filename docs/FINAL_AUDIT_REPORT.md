@@ -1,5 +1,13 @@
 # NexaFreight Control Tower — Final System Audit & Technical Report
 
+> [!NOTE]
+> **ARCHIVED / SUPERSEDED (Oct 29, 2026 snapshot).** Historical record preserved as-is; several values below no longer match current code:
+> - **CO2 factors:** `RAIL 22.0` and `SEA 16.1` are stale. Live constants (`backend/src/nexafreight/core/constants.py`, `backend/eval/co2_basis.md`) are `SEA 8.0`, `ROAD 62.0`, `RAIL 28.0`, `AIR 602.0` g CO2/t-km.
+> - **Demurrage:** `$62.5/day` is stale. Live formula (`financial_engine.py`) is `4` free days, `INR 5,500/box/day` converted via `fx.usd_inr` (`95.8` ≈ `$57.41/day`), `2x` after `7` billable days.
+> - **SLA penalties:** `5%/day` is deprecated for decision math. Live norm (`calculate_sla_penalty_weekly`) is `0.5%/week` with weekly rounding, capped at `10%`.
+> - **Secret scan claim:** The CI Gitleaks "0 secrets flagged" statement reflects only the Oct 29, 2026 run and is superseded — re-verify scans on current commits rather than treating this bannered report as a live guarantee.
+> - **Database host:** Neon Free is superseded by Supabase Free as the recommended free-tier Postgres setup; see [docs/SUPABASE_MIGRATION.md](SUPABASE_MIGRATION.md).
+
 **Document Version:** 1.0.2-RELEASE  
 **Date:** October 29, 2026  
 **Status:** Sealed Production Baseline  

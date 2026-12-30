@@ -26,13 +26,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import joblib
 import numpy as np
 import pandas as pd
 
 from nexafreight.ml.constants import (
     BANNED_COLUMNS,
-    MISSING_SENTINEL,
     QUANTILE_KEYS,
 )
 from nexafreight.ml.feature_contract import encode_frame
@@ -253,7 +251,12 @@ class EtaQuantileModel:
     # ------------------------------------------------------------------
     # Raw prediction + monotonic rearrangement
     # ------------------------------------------------------------------
-    def _predict_raw(self, X: pd.DataFrame) -> dict[str, np.ndarray]:
+    def _predict_raw(
+        self,
+        X: pd.DataFrame,
+        *,
+        raw_modes: Sequence[str] | None = None,
+    ) -> dict[str, np.ndarray]:
         """Produce quantile residual predictions. Uses LANE_QUANTILES_TABLE unless mock models injected."""
         if self.models:
             return {
@@ -262,11 +265,16 @@ class EtaQuantileModel:
             }
 
         n = len(X)
-        modes = X["shipping_mode"].astype(str).values if "shipping_mode" in X.columns else ["DEFAULT"] * n
+        if raw_modes is not None:
+            modes = list(raw_modes)
+        elif "shipping_mode" in X.columns:
+            modes = X["shipping_mode"].astype(str).tolist()
+        else:
+            modes = ["DEFAULT"] * n
         preds: dict[str, np.ndarray] = {tag: np.zeros(n, dtype=float) for tag in QUANTILE_KEYS}
 
         for i, m in enumerate(modes):
-            q_dict = LANE_QUANTILES_TABLE.get(str(m).upper(), LANE_QUANTILES_TABLE["DEFAULT"])
+            q_dict = LANE_QUANTILES_TABLE.get(str(m).strip().upper(), LANE_QUANTILES_TABLE["DEFAULT"])
             for tag in QUANTILE_KEYS:
                 preds[tag][i] = q_dict[tag]
 
@@ -321,10 +329,18 @@ class EtaQuantileModel:
 
         # --- Encode ---
         single = isinstance(input_data, dict)
+        raw_modes: list[str] | None = None
 
         if single:
+            if "shipping_mode" in input_data and input_data["shipping_mode"] is not None:
+                raw_modes = [str(input_data["shipping_mode"])]
             X = self._encode_single(input_data)
         elif isinstance(input_data, pd.DataFrame):
+            if "shipping_mode" in input_data.columns:
+                raw_modes = [
+                    "DEFAULT" if pd.isna(v) else str(v)
+                    for v in input_data["shipping_mode"].tolist()
+                ]
             X = self._encode_frame(input_data)
         else:
             raise TypeError(f"Expected dict or DataFrame, got {type(input_data).__name__}")
@@ -342,7 +358,7 @@ class EtaQuantileModel:
             sched_arr = np.full(len(X), DEFAULT_SCHEDULED_DAYS, dtype=float)
 
         # --- Residual predictions ---
-        raw_preds = self._predict_raw(X)
+        raw_preds = self._predict_raw(X, raw_modes=raw_modes)
         corrected = self._rearrange(raw_preds)
 
         # --- Build EtaPrediction per row ---

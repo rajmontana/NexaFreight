@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 
+from nexafreight.config import get_settings
 from nexafreight.services.lifecycle import sync_shipment_lifecycles
 from nexafreight.services.sla_checker import check_all_in_transit
 
@@ -31,6 +32,7 @@ async def run_sla_sweep(session) -> dict:
 
 def register_jobs(scheduler, session_factory) -> None:
     """Wire this worker into an APScheduler instance (id=JOB_ID)."""
+    interval_minutes = get_settings().sla_monitor_interval_minutes
 
     async def _run() -> None:
         async with session_factory() as session:
@@ -39,7 +41,7 @@ def register_jobs(scheduler, session_factory) -> None:
     scheduler.add_job(
         _run,
         "interval",
-        minutes=SCHEDULER_INTERVAL_MINUTES,
+        minutes=interval_minutes,
         id=JOB_ID,
         max_instances=1,
         coalesce=True,

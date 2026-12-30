@@ -19,12 +19,12 @@
       }
     ]
   },
-  "trained_at": "2026-09-04T17:10:34.726133+00:00",
-  "git_sha": "74cc4ae",
+  "trained_at": "2026-12-30T05:13:16.087009+00:00",
+  "git_sha": "c4302e0",
   "random_seed": 42,
-  "training_runtime_sec": 32.1,
+  "training_runtime_sec": 21.2,
   "data": {
-    "train_hash": "20c381fbb902b30f",
+    "train_hash": "87034618cd840e40",
     "n_train": 46711,
     "n_val": 10461,
     "n_test": 8580,
@@ -86,87 +86,89 @@
       "brier": 0.2070254930207129
     },
     "lgbm_default_val": {
-      "roc_auc": 0.7239243304592347,
-      "pr_auc": 0.7577987309946874,
-      "brier": 0.2308751435690844
+      "roc_auc": 0.7223367696329025,
+      "pr_auc": 0.7861099085246447,
+      "brier": 0.1989175387745171
     },
     "lgbm_tuned_val": {
-      "roc_auc": 0.7315497816622831,
-      "pr_auc": 0.7910310181601405,
-      "brier": 0.23334543678117953
+      "roc_auc": 0.7280666524766178,
+      "pr_auc": 0.7867140305364119,
+      "brier": 0.1982281474808303
     },
     "lgbm_tuned_test": {
-      "roc_auc": 0.7313878442875402,
-      "pr_auc": 0.7912134678522939,
-      "brier": 0.23259639621157743
+      "roc_auc": 0.7317345443463188,
+      "pr_auc": 0.7948884664674569,
+      "brier": 0.19643930958589498
     }
   },
   "optuna": {
     "n_trials": 50,
-    "best_val_auc": 0.7315497816622831,
+    "objective": "binary_logloss",
+    "best_val_logloss": 0.5756015008100162,
+    "best_val_auc": 0.7280666524766178,
     "best_params": {
-      "learning_rate": 0.059690664684137786,
-      "num_leaves": 39,
-      "max_depth": 7,
-      "min_data_in_leaf": 87,
-      "feature_fraction": 0.5075106058128436,
-      "bagging_fraction": 0.7045005355351619,
+      "learning_rate": 0.24130436175432723,
+      "num_leaves": 35,
+      "max_depth": 3,
+      "min_data_in_leaf": 113,
+      "feature_fraction": 0.7741501799984296,
+      "bagging_fraction": 0.912016520513941,
       "bagging_freq": 6,
-      "lambda_l1": 8.687775256476124e-05,
-      "lambda_l2": 0.04334091642122569,
-      "min_gain_to_split": 0.3815341084988877
+      "lambda_l1": 1.569619050880008e-05,
+      "lambda_l2": 1.1884782125030318e-07,
+      "min_gain_to_split": 0.6665566089636051
     },
-    "best_iteration": 3
+    "best_iteration": 15
   },
   "top_features": [
     {
       "rank": 1,
       "feature": "shipping_mode",
-      "mean_abs_shap": 0.1391147021487685
+      "mean_abs_shap": 0.7451059601527353
     },
     {
       "rank": 2,
       "feature": "scheduled_shipping_days",
-      "mean_abs_shap": 0.015715127664705484
+      "mean_abs_shap": 0.370135405812662
     },
     {
       "rank": 3,
-      "feature": "shipping_cost",
-      "mean_abs_shap": 0.0051589205477455356
+      "feature": "order_country",
+      "mean_abs_shap": 0.045927097720183
     },
     {
       "rank": 4,
-      "feature": "order_profit",
-      "mean_abs_shap": 0.003253711436702306
+      "feature": "revenue",
+      "mean_abs_shap": 0.012536522126047769
     },
     {
       "rank": 5,
-      "feature": "order_country",
-      "mean_abs_shap": 0.0031789538091474786
+      "feature": "order_profit",
+      "mean_abs_shap": 0.007002350357677988
     },
     {
       "rank": 6,
-      "feature": "sla_weekday",
-      "mean_abs_shap": 0.0009539737719074714
+      "feature": "shipping_cost",
+      "mean_abs_shap": 0.006055056031027716
     },
     {
       "rank": 7,
-      "feature": "customer_country",
-      "mean_abs_shap": 0.0008378269531673948
+      "feature": "product_price",
+      "mean_abs_shap": 0.00470672882073705
     },
     {
       "rank": 8,
       "feature": "cargo_class",
-      "mean_abs_shap": 0.0005419241359282583
+      "mean_abs_shap": 0.0033012791969976763
     },
     {
       "rank": 9,
-      "feature": "sla_quarter",
-      "mean_abs_shap": 0.00019091724946169666
+      "feature": "sla_weekday",
+      "mean_abs_shap": 0.0019260137723433747
     },
     {
       "rank": 10,
-      "feature": "leg_count",
+      "feature": "total_distance_km",
       "mean_abs_shap": 0.0
     }
   ],

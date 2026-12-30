@@ -11,19 +11,20 @@ from nexafreight.core.constants import GLEC_CO2_G_PER_TONNE_KM
 
 from nexafreight.core.params import FALLBACK_DEFAULTS, get_float
 
-# The exact key set carried by network_edges (seeded world) + their former
-# inline shadow values.
+# The exact key set carried by network_edges (seeded world) + their empirical
+# parameter_empirical reference values (UNCTAD, Indian Railways, NHAI, Drewry,
+# IATA, FFFAI).
 EDGE_SPEED_KEYS = {
-    "sea.feeder.speed_kn": 50.0,
-    "sea.panamax.speed_kn": 50.0,
-    "rail.dfc.speed_kmh": 50.0,
-    "rail.conventional.speed_kmh": 50.0,
-    "road.speed_kmh": 50.0,
+    "sea.feeder.speed_kn": 15.0,
+    "sea.panamax.speed_kn": 19.0,
+    "rail.dfc.speed_kmh": 57.5,
+    "rail.conventional.speed_kmh": 21.5,
+    "road.speed_kmh": 48.0,
 }
 EDGE_COST_KEYS = {
-    "sea.cost_usd_per_nm": 0.065,
-    "rail.cost_usd_per_km": 0.065,
-    "air.cost_usd_per_km": 0.065,
+    "sea.cost_usd_per_nm": 0.12,
+    "rail.cost_usd_per_km": 0.025,
+    "air.cost_usd_per_km": 4.50,
     "road.cost_usd_per_km": 0.065,
 }
 EDGE_CO2_KEYS = {
@@ -49,8 +50,10 @@ def test_registry_fallback_serves_shadow_values_without_params() -> None:
     saved = dict(params_mod._PARAM_CACHE)
     try:
         params_mod._PARAM_CACHE.clear()
-        assert get_float("road.speed_kmh") == 50.0
-        assert get_float("sea.cost_usd_per_nm") == 0.065
+        assert get_float("road.speed_kmh") == 48.0
+        assert get_float("sea.cost_usd_per_nm") == 0.12
+        assert get_float("air.cost_usd_per_km") == 4.50
+        assert get_float("sea.feeder.speed_kn") == 15.0
         assert get_float("co2.sea_g_per_tonne_km") == GLEC_CO2_G_PER_TONNE_KM["SEA"]
         # air cruise speed keeps its ORIGINAL (pre-E18) registry value,
         # which always shadowed the planner's inline 50.0 anyway.

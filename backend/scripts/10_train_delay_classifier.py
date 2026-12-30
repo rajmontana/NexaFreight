@@ -32,7 +32,7 @@ import lightgbm as lgb
 import numpy as np
 import optuna
 import pandas as pd
-from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
+from sklearn.metrics import average_precision_score, brier_score_loss, log_loss, roc_auc_score
 
 warnings.filterwarnings("ignore", category=UserWarning)
 optuna.logging.set_verbosity(optuna.logging.WARNING)
@@ -249,7 +249,7 @@ def main(n_trials: int) -> None:
 
     default_params = {
         "objective": "binary",
-        "metric": "auc",
+        "metric": "binary_logloss",
         "verbosity": -1,
         "seed": RANDOM_SEED,
         "num_threads": -1,
@@ -271,7 +271,7 @@ def main(n_trials: int) -> None:
     def objective(trial: optuna.Trial) -> float:
         params = {
             "objective": "binary",
-            "metric": "auc",
+            "metric": "binary_logloss",
             "verbosity": -1,
             "seed": RANDOM_SEED,
             "num_threads": -1,
@@ -294,27 +294,27 @@ def main(n_trials: int) -> None:
             callbacks=[lgb.early_stopping(50, verbose=False)],
         )
         pred = booster.predict(X["val"], num_iteration=booster.best_iteration)
-        return roc_auc_score(y["val"], pred)
+        return float(log_loss(y["val"], np.clip(pred, 1e-6, 1.0 - 1e-6)))
 
     def progress(study: optuna.Study, trial: optuna.trial.FrozenTrial) -> None:
         if (trial.number + 1) % 10 == 0 or trial.number == 0:
             log.info(
-                "  trial %3d/%d  best_val_auc=%.4f",
+                "  trial %3d/%d  best_val_logloss=%.4f",
                 trial.number + 1,
                 n_trials,
                 study.best_value,
             )
 
     study = optuna.create_study(
-        direction="maximize", sampler=optuna.samplers.TPESampler(seed=RANDOM_SEED)
+        direction="minimize", sampler=optuna.samplers.TPESampler(seed=RANDOM_SEED)
     )
     study.optimize(objective, n_trials=n_trials, callbacks=[progress], show_progress_bar=False)
-    log.info("Best val ROC-AUC: %.4f", study.best_value)
+    log.info("Best val logloss: %.4f", study.best_value)
 
     # ---------------- 4. final model
     best_params = {
         "objective": "binary",
-        "metric": "auc",
+        "metric": "binary_logloss",
         "verbosity": -1,
         "seed": RANDOM_SEED,
         "num_threads": -1,
@@ -429,7 +429,9 @@ def main(n_trials: int) -> None:
         },
         "optuna": {
             "n_trials": n_trials,
-            "best_val_auc": float(study.best_value),
+            "objective": "binary_logloss",
+            "best_val_logloss": float(study.best_value),
+            "best_val_auc": float(m_final_val["roc_auc"]),
             "best_params": study.best_params,
             "best_iteration": int(best_iter),
         },

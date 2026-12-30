@@ -28,3 +28,8 @@ services:
         value: "true"
       - key: ENABLE_SLA_CHECKER
         value: "true"
+      # Free-tier DB protection: slow periodic background scans (code default: 15 min)
+      - key: DISRUPTION_DETECTOR_INTERVAL_MINUTES
+        value: "60"
+      - key: SLA_MONITOR_INTERVAL_MINUTES
+        value: "60"
