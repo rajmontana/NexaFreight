@@ -425,7 +425,7 @@ export default function SearchBar({
               className="px-4 py-6 text-center font-mono text-[11px]"
               style={{ color: 'var(--ink-muted)' }}
             >
-              Type a port (<span style={{ color: 'var(--ink-loud)' }}>INNSA</span>,{' '}
+              Type a port (<span style={{ color: 'var(--ink-loud)' }}>INJNP</span>,{' '}
               <span style={{ color: 'var(--ink-loud)' }}>Rotterdam</span>), waybill (
               <span style={{ color: 'var(--ink-loud)' }}>NF-</span>), or coordinates (
               <span style={{ color: 'var(--ink-loud)' }}>18.95, 72.95</span>)

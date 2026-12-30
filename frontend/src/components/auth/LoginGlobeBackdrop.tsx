@@ -40,7 +40,7 @@ interface Star {
 const DEG2RAD = Math.PI / 180;
 
 const PORTS: PortNode[] = [
-  { code: 'INNSA', coords: [72.95, 18.95], showLabel: true, labelOffset: [9, 3] },
+  { code: 'INJNP', coords: [72.95, 18.95], showLabel: true, labelOffset: [9, 3] },
   { code: 'AEJEA', coords: [55.06, 25.01], showLabel: true, labelOffset: [-42, -6] },
   { code: 'NLRTM', coords: [4.48, 51.92], showLabel: true, labelOffset: [9, -4] },
   { code: 'SGSIN', coords: [103.85, 1.29], showLabel: true, labelOffset: [9, 4] },

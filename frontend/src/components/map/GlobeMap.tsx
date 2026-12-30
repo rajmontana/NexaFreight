@@ -33,8 +33,12 @@ import type {
 import { useSSEPositions } from '@/hooks/useSSEPositions';
 import { useReducedMotionPref } from '@/hooks/useReducedMotionPref';
 import type { LayerToggleKey, MapProjection, ThemeMode, TransportModeFilter } from '@/types/panels';
-import { FREIGHT_ICON_GEOMETRY } from './freightIcons';
 import { getTrajectoryHex } from './globeLighting';
+import {
+  facingForHeading,
+  isometricIconId,
+  loadAllIsometricMapSprites,
+} from './isometricFreightIcons';
 import { computeSolarTerminator, normalizeMode, type TransportModeKey } from './globeMath';
 import {
   buildGreatCircleSegments,
@@ -252,130 +256,19 @@ function buildOfflineFallbackStyle(theme: ThemeMode): StyleSpecification {
   };
 }
 
-function iconImageId(mode: TransportModeKey, variant: 'normal' | 'disrupted' | 'selected'): string {
-  return `nf-icon-${mode}-${variant}`;
-}
-
-function renderFreightIconImageData(
-  mode: TransportModeKey,
+async function registerFreightImages(
+  map: MapLibreMap,
   theme: ThemeMode,
-  variant: 'normal' | 'disrupted' | 'selected'
-): ImageData | null {
-  if (typeof document === 'undefined' || typeof Path2D === 'undefined') return null;
-  const size = 96; // Drawn at 2x (pixelRatio: 2 -> crisp 48px max logical badge)
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  const spec = FREIGHT_ICON_GEOMETRY[mode];
-  const isDisrupted = variant === 'disrupted';
-  const isSelected = variant === 'selected';
-  const baseColor = getTrajectoryHex(mode, theme, isDisrupted);
-  const crimson = theme === 'night' ? '#E54D62' : '#B63245';
-  const ringColor = isDisrupted ? crimson : isSelected ? (theme === 'night' ? '#FFFFFF' : '#1C1B18') : baseColor;
-
-  ctx.save();
-  ctx.scale(size / 64, size / 64);
-
-  // Subtle drop shadow for crisp separation on complex basemap streets/labels
-  ctx.shadowColor = theme === 'night' ? 'rgba(0,0,0,0.55)' : 'rgba(28,27,24,0.28)';
-  ctx.shadowBlur = 4;
-  ctx.shadowOffsetY = 1.5;
-
-  if (isSelected) {
-    ctx.beginPath();
-    ctx.arc(32, 32, 29, 0, Math.PI * 2);
-    ctx.fillStyle = theme === 'night' ? `${baseColor}55` : `${baseColor}38`;
-    ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
-    ctx.strokeStyle = ringColor;
-    ctx.lineWidth = 2.6;
-    ctx.stroke();
-  } else if (isDisrupted) {
-    ctx.beginPath();
-    ctx.arc(32, 32, 28, 0, Math.PI * 2);
-    ctx.fillStyle = theme === 'night' ? 'rgba(229,77,98,0.28)' : 'rgba(182,50,69,0.20)';
-    ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
-    ctx.strokeStyle = crimson;
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
-  }
-
-  // Main disc badge
-  ctx.beginPath();
-  ctx.arc(32, 32, 22.5, 0, Math.PI * 2);
-  if (theme === 'night') {
-    ctx.fillStyle = isDisrupted ? '#2A1219' : '#0F1830';
-    ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
-    ctx.strokeStyle = isDisrupted ? crimson : baseColor;
-    ctx.lineWidth = 3.2;
-    ctx.stroke();
-  } else {
-    ctx.fillStyle = isDisrupted ? crimson : baseColor;
-    ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 3.0;
-    ctx.stroke();
-  }
-
-  // Outer bow/bogie accents
-  if (spec.accentStrokes?.length) {
-    ctx.strokeStyle = theme === 'night' ? `${baseColor}DD` : 'rgba(255,255,255,0.85)';
-    ctx.lineWidth = 1.9;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    for (const d of spec.accentStrokes) {
-      ctx.stroke(new Path2D(d));
-    }
-  }
-
-  // Crisp top-down silhouette pointing North
-  ctx.fillStyle = '#FFFFFF';
-  for (const d of spec.fills) {
-    ctx.fill(new Path2D(d));
-  }
-
-  // Interior architectural strokes
-  ctx.strokeStyle = theme === 'night' ? (isDisrupted ? '#2A1219' : '#0F1830') : isDisrupted ? crimson : baseColor;
-  ctx.lineWidth = 1.65;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (const d of spec.detailStrokes) {
-    ctx.stroke(new Path2D(d));
-  }
-
-  // Tiny forward heading pip at top rim so direction is readable even at small zooms
-  ctx.beginPath();
-  ctx.moveTo(32, 4.2);
-  ctx.lineTo(35.6, 9.6);
-  ctx.lineTo(28.4, 9.6);
-  ctx.closePath();
-  ctx.fillStyle = isDisrupted ? crimson : theme === 'night' ? baseColor : '#FFFFFF';
-  ctx.fill();
-
-  ctx.restore();
-  return ctx.getImageData(0, 0, size, size);
-}
-
-function registerFreightImages(map: MapLibreMap, theme: ThemeMode): void {
-  const variants: Array<'normal' | 'disrupted' | 'selected'> = ['normal', 'disrupted', 'selected'];
-  for (const mode of ALL_MODES) {
-    for (const variant of variants) {
-      const id = iconImageId(mode, variant);
+  isCurrent: () => boolean
+): Promise<void> {
+  const sprites = await loadAllIsometricMapSprites(theme);
+  if (!isCurrent()) return;
+  for (const { id, image } of sprites) {
+    try {
       if (map.hasImage(id)) map.removeImage(id);
-      const data = renderFreightIconImageData(mode, theme, variant);
-      if (data) {
-        map.addImage(id, data, { pixelRatio: 2 });
-      }
+      map.addImage(id, image, { pixelRatio: 2 });
+    } catch {
+      // Ignore if map was removed or style swapped mid-decode
     }
   }
 }
@@ -714,8 +607,8 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
         'text-field': ['coalesce', ['get', 'locode'], ['get', 'name']],
         'text-font': ['Noto Sans Bold'],
         'text-size': ['interpolate', ['linear'], ['zoom'], 2, 9.5, 6, 11],
-        'text-offset': [0, -1.05],
-        'text-anchor': 'bottom',
+        'text-offset': [0, 1.15],
+        'text-anchor': 'top',
         'text-optional': true,
       },
       paint: {
@@ -819,12 +712,12 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
           1,
           ['case', ['==', ['get', 'selected'], true], 0.72, 0.56],
           4,
-          ['case', ['==', ['get', 'selected'], true], 0.9, 0.74],
+          ['case', ['==', ['get', 'selected'], true], 0.88, 0.72],
           8,
-          ['case', ['==', ['get', 'selected'], true], 1.08, 0.9],
+          ['case', ['==', ['get', 'selected'], true], 1.05, 0.88],
         ],
-        'icon-rotate': ['get', 'heading'],
-        'icon-rotation-alignment': 'map',
+        'icon-rotation-alignment': 'viewport',
+        'icon-pitch-alignment': 'viewport',
         'icon-allow-overlap': true,
         'icon-ignore-placement': true,
       },
@@ -851,6 +744,7 @@ export default function GlobeMap({
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const styleReadyRef = useRef(false);
+  const spritesReadyRef = useRef(false);
   const fallbackUsedRef = useRef(false);
   const currentStyleThemeRef = useRef<ThemeMode>(theme);
   const projectionRef = useRef<MapProjection>(projection);
@@ -1312,13 +1206,14 @@ export default function GlobeMap({
             shipmentId: a.shipmentId,
             mode: a.mode,
             heading: a.heading,
+            facing: facingForHeading(a.heading),
             label: a.label,
             lane: a.lane,
             speedKnots: a.speedKnots,
             provenance: a.provenance,
             disrupted: a.disrupted,
             selected,
-            iconId: iconImageId(a.mode, variant),
+            iconId: isometricIconId(a.mode, facingForHeading(a.heading), variant),
           },
           geometry: { type: 'Point', coordinates: [a.lng, a.lat] },
         };
@@ -1478,22 +1373,25 @@ export default function GlobeMap({
     mapRef.current = map;
     currentStyleThemeRef.current = themeRef.current;
 
+    let styleLoadToken = 0;
     const hydrateStyle = () => {
       styleReadyRef.current = true;
+      spritesReadyRef.current = false;
+      const myToken = ++styleLoadToken;
+      const activeTheme = themeRef.current;
       try {
         map.setProjection({ type: projectionRef.current === 'globe' ? 'globe' : 'mercator' });
       } catch {
         // Ignore if style lacks projection support
       }
       try {
-        map.setSky(buildSkyConfig(themeRef.current, projectionRef.current));
+        map.setSky(buildSkyConfig(activeTheme, projectionRef.current));
       } catch {
         // Ignore sky errors on legacy styles
       }
-      registerFreightImages(map, themeRef.current);
-      ensureOperationalLayers(map, themeRef.current);
+      ensureOperationalLayers(map, activeTheme);
 
-      // Flush latest datasets immediately on style.load (critical for Night mode & initial paint)
+      // Flush non-sprite datasets immediately on style.load (critical for Night mode & initial paint)
       const d = latestDataRef.current;
       setSourceData(map, SRC.terminator, d.terminator);
       setSourceData(map, SRC.routesCompleted, d.completed);
@@ -1501,7 +1399,6 @@ export default function GlobeMap({
       setSourceData(map, SRC.chokepoints, d.chokepoints);
       setSourceData(map, SRC.ports, d.ports);
       setSourceData(map, SRC.disruptions, d.disruptions);
-      setSourceData(map, SRC.assets, d.assets);
 
       const showLabels = activeLayersRef.current.labels !== false;
       syncBasemapSymbolVisibility(map, showLabels);
@@ -1509,6 +1406,18 @@ export default function GlobeMap({
       for (const lid of [LYR.portsLabel, LYR.chokepointsSymbol]) {
         if (map.getLayer(lid)) map.setLayoutProperty(lid, 'visibility', labelVis);
       }
+
+      void registerFreightImages(
+        map,
+        activeTheme,
+        () => myToken === styleLoadToken && mapRef.current === map
+      ).then(() => {
+        if (myToken === styleLoadToken && mapRef.current === map) {
+          spritesReadyRef.current = true;
+          setSourceData(map, SRC.assets, latestDataRef.current.assets);
+          setStyleVersion((v) => v + 1);
+        }
+      });
       setStyleVersion((v) => v + 1);
     };
 
@@ -1712,6 +1621,7 @@ export default function GlobeMap({
     currentStyleThemeRef.current = theme;
     fallbackUsedRef.current = false;
     styleReadyRef.current = false;
+    spritesReadyRef.current = false;
     map.setStyle(MAP_STYLE_URLS[theme]);
   }, [theme]);
 
@@ -1742,7 +1652,9 @@ export default function GlobeMap({
     setSourceData(map, SRC.chokepoints, chokepointsGeoJson);
     setSourceData(map, SRC.ports, portsGeoJson);
     setSourceData(map, SRC.disruptions, disruptionsGeoJson);
-    setSourceData(map, SRC.assets, assetsGeoJson);
+    if (spritesReadyRef.current) {
+      setSourceData(map, SRC.assets, assetsGeoJson);
+    }
     syncBasemapSymbolVisibility(map, activeLayers.labels !== false);
 
     // Toggle custom label layers too
@@ -1881,7 +1793,6 @@ export default function GlobeMap({
           >
             {ALL_MODES.map((m) => {
               const color = getTrajectoryHex(m, theme, false);
-              const spec = FREIGHT_ICON_GEOMETRY[m];
               const isSelected = modeFilter === m;
               const isLayerHidden = m === 'AIR' && !activeLayers.flights && modeFilter === 'ALL';
               const info = modeCounts[m];
@@ -1900,19 +1811,14 @@ export default function GlobeMap({
                   }}
                 >
                   <span className="inline-flex items-center gap-1.5 min-w-0">
-                    <span
-                      className="w-4 h-4 rounded-full flex items-center justify-center shrink-0"
-                      style={{
-                        backgroundColor: night ? '#0F1830' : color,
-                        border: `1.5px solid ${night ? color : '#FFFFFF'}`,
-                      }}
-                    >
-                      <svg viewBox="0 0 64 64" className="w-2.5 h-2.5" aria-hidden="true">
-                        {spec.fills.map((d, i) => (
-                          <path key={i} d={d} fill="#FFFFFF" />
-                        ))}
-                      </svg>
-                    </span>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={`/icons/freight/${m.toLowerCase()}.svg`}
+                      alt=""
+                      width={20}
+                      height={20}
+                      className="w-5 h-5 shrink-0 object-contain"
+                    />
                     <span
                       className="font-ui text-[11px] font-medium truncate"
                       style={{ color: isSelected ? 'var(--ink-loud)' : 'var(--ink-body)' }}
