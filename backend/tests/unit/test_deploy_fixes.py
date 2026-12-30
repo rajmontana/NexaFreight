@@ -330,6 +330,64 @@ async def test_readyz_returns_503_immediately_when_all_db_init_failed() -> None:
 
 
 @pytest.mark.asyncio
+async def test_production_lifespan_skips_create_all_and_uses_20s_timeout() -> None:
+    """In production, lifespan DB probe must skip Base.metadata.create_all (Alembic owns schema) and allow 20s."""
+    import asyncio
+
+    prod_settings = Settings(
+        _env_file=None,
+        environment="production",
+        database_url_override="postgresql+asyncpg://u:p@aws-1-eu-west-1.pooler.supabase.com:5432/postgres",
+        jwt_secret=SecretStr("a" * 48),
+        enable_ais_listener=False,
+        enable_position_interpolator=False,
+        enable_disruption_detector=False,
+        enable_sla_checker=False,
+        enable_background_scheduler=False,
+    )
+    app = create_app(prod_settings)
+
+    recorded_timeouts: list[float | None] = []
+    real_timeout = asyncio.timeout
+
+    def _spy_timeout(delay: float | None):
+        recorded_timeouts.append(delay)
+        return real_timeout(delay)
+
+    fake_conn = AsyncMock()
+    fake_conn.execute = AsyncMock()
+    fake_conn.run_sync = AsyncMock()
+
+    class _BeginCtx:
+        async def __aenter__(self):
+            return fake_conn
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            return False
+
+    fake_primary = AsyncMock()
+    fake_primary.begin = lambda: _BeginCtx()
+    fake_primary.dispose = AsyncMock()
+
+    fake_worker = AsyncMock()
+    fake_worker.adapter = None
+    fake_interp = AsyncMock()
+
+    with patch("nexafreight.main.asyncio.timeout", side_effect=_spy_timeout), \
+         patch("nexafreight.main.create_engine", return_value=fake_primary), \
+         patch("nexafreight.main.get_engine", return_value=fake_primary), \
+         patch("nexafreight.main.refresh_parameters", new_callable=AsyncMock), \
+         patch("nexafreight.main.get_worker", return_value=fake_worker), \
+         patch("nexafreight.main.get_interpolator_worker", return_value=fake_interp), \
+         patch("nexafreight.services.land_geometry.fill_road_edge_geometries", new_callable=AsyncMock):
+        async with app.router.lifespan_context(app):
+            assert app.state.db_fallback_active is False
+            fake_conn.execute.assert_awaited()
+            fake_conn.run_sync.assert_not_awaited()
+            assert 20.0 in recorded_timeouts
+
+
+@pytest.mark.asyncio
 async def test_shipment_financials_skips_replaced_legs(
     client: AsyncClient,
     db_session,

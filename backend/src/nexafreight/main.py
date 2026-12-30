@@ -103,10 +103,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         engine = getattr(app.state, "engine", None) or get_engine() if (settings == get_settings()) else create_engine(settings)
         primary_engine = engine
         app.state.engine = engine
-        async with asyncio.timeout(5.0):
+        async with asyncio.timeout(20.0):
             async with engine.begin() as conn:
                 await conn.execute(text("SELECT 1"))
-                if hasattr(conn, "run_sync") and not settings.is_test:
+                if (
+                    hasattr(conn, "run_sync")
+                    and not settings.is_test
+                    and not settings.is_production
+                ):
                     from nexafreight.models.base import Base
                     await conn.run_sync(Base.metadata.create_all)
         logger.info("Database connectivity verified and schema ensured: dialect=%s, host=%s", db_dialect, db_host)
@@ -509,7 +513,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     },
                 )
             engine = getattr(app.state, "engine", None) or get_engine()
-            async with asyncio.timeout(2.0):
+            async with asyncio.timeout(5.0):
                 async with engine.connect() as conn:
                     await conn.execute(text("SELECT 1"))
             if getattr(app.state, "db_fallback_active", False):
