@@ -1,5 +1,17 @@
-import { describe, expect, it } from 'vitest';
-import { formatRationaleInr } from './RouteAlternativesPanel';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatRationaleInr, requestRoutePlans } from './RouteAlternativesPanel';
+import { apiFetch } from '@/lib/nexafreight/client';
+
+vi.mock('@/lib/nexafreight/client', () => ({
+  apiFetch: vi.fn(),
+}));
+
+const mockedApiFetch = vi.mocked(apiFetch);
+
+beforeEach(() => {
+  mockedApiFetch.mockReset();
+  mockedApiFetch.mockResolvedValue({ routes: [] });
+});
 
 describe('formatRationaleInr', () => {
   it('converts backend USD mistakenly labeled with ₹ into formatted INR', () => {
@@ -34,5 +46,34 @@ describe('formatRationaleInr', () => {
     expect(formatRationaleInr({ total_cost_usd: 500, rationale: 'No cost token here' })).toBe(
       'No cost token here'
     );
+  });
+});
+
+describe('requestRoutePlans', () => {
+  it('uses read-only GET even for OPERATOR/ADMIN on passive load', async () => {
+    await requestRoutePlans('ship-1', 'ALL', true, false);
+    expect(mockedApiFetch).toHaveBeenCalledTimes(1);
+    expect(mockedApiFetch).toHaveBeenCalledWith('/api/plan', {
+      method: 'GET',
+      params: { shipment_id: 'ship-1' },
+    });
+  });
+
+  it('uses POST only when forceCompute is true and user can plan', async () => {
+    await requestRoutePlans('ship-1', 'ALTERNATIVE', true, true);
+    expect(mockedApiFetch).toHaveBeenCalledTimes(1);
+    expect(mockedApiFetch).toHaveBeenCalledWith('/api/plan', {
+      method: 'POST',
+      body: { shipment_id: 'ship-1', plan_type: 'ALTERNATIVE' },
+    });
+  });
+
+  it('stays GET when forceCompute is true for read-only viewer', async () => {
+    await requestRoutePlans('ship-1', 'ALL', false, true);
+    expect(mockedApiFetch).toHaveBeenCalledTimes(1);
+    expect(mockedApiFetch).toHaveBeenCalledWith('/api/plan', {
+      method: 'GET',
+      params: { shipment_id: 'ship-1' },
+    });
   });
 });

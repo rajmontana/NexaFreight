@@ -338,14 +338,14 @@ function PlanCard({
   );
 }
 
-async function requestRoutePlans(
+export async function requestRoutePlans(
   id: string,
   planTypeFilter: PlanTabValue,
   canPlan: boolean,
   forceCompute = false
 ): Promise<RoutePlanResult[]> {
   const mappedType = mapPlanType(planTypeFilter === 'ALL' ? '' : planTypeFilter);
-  if (canPlan || forceCompute) {
+  if (forceCompute && canPlan) {
     const body = {
       shipment_id: id,
       ...(mappedType ? { plan_type: mappedType } : {}),
@@ -387,7 +387,7 @@ export default function RouteAlternativesPanel({
   const canPlan = effectiveRole === 'ADMIN' || effectiveRole === 'OPERATOR';
 
   const requestKey = shipmentId
-    ? `${shipmentId}|${refreshKey}|${planTypeFilter}|${canPlan}`
+    ? `${shipmentId}|${refreshKey}|${planTypeFilter}`
     : null;
   const loading = manualLoading || Boolean(requestKey && settledRequestKey !== requestKey);
   const plans = shipmentId && plansState?.shipmentId === shipmentId ? plansState.plans : [];
@@ -422,7 +422,7 @@ export default function RouteAlternativesPanel({
     if (!shipmentId || !requestKey) return;
 
     let cancelled = false;
-    requestRoutePlans(shipmentId, planTypeFilter, canPlan)
+    requestRoutePlans(shipmentId, planTypeFilter, canPlan, false)
       .then((mapped) => {
         if (!cancelled) {
           setPlansState({ shipmentId, plans: mapped, error: null });
@@ -521,7 +521,7 @@ export default function RouteAlternativesPanel({
 
       {loading && (
         <div className="font-mono text-[11px] py-2" style={{ color: 'var(--ink-muted)' }}>
-          Computing route alternatives…
+          {manualLoading ? 'Computing route alternatives…' : 'Loading route alternatives…'}
         </div>
       )}
 
