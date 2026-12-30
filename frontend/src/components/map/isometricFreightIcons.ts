@@ -114,6 +114,8 @@ function isoWheel(
   ].join('');
 }
 
+export const ISO_FORWARD_TILT_DEG = 30;
+
 /**
  * Determines crisp East/West isometric facing from a geographic bearing (0..360°).
  * Keeps vehicles permanently upright on the map without flipping roofs upside-down.
@@ -122,6 +124,36 @@ export function facingForHeading(headingDeg: number | null | undefined): IconFac
   if (headingDeg == null || !Number.isFinite(headingDeg)) return 'right';
   const norm = ((headingDeg % 360) + 360) % 360;
   return norm >= 180 ? 'left' : 'right';
+}
+
+/**
+ * Computes upright facing + clockwise rotation so a 30° isometric freight sprite
+ * aligns straight along its corridor bearing without flipping upside-down.
+ *
+ * - `rotateDeg`: MapLibre `icon-rotate` (pre-mirrored canvas image, CW degrees).
+ * - `svgInnerRotateDeg`: SVG rotation nested inside `scale(facing === 'left' ? -1 : 1, 1)`.
+ */
+export function orientationForHeading(headingDeg: number | null | undefined): {
+  facing: IconFacing;
+  rotateDeg: number;
+  svgInnerRotateDeg: number;
+} {
+  if (headingDeg == null || !Number.isFinite(headingDeg)) {
+    return { facing: 'right', rotateDeg: 0, svgInnerRotateDeg: 0 };
+  }
+  const norm = ((headingDeg % 360) + 360) % 360;
+  const facing: IconFacing = norm >= 180 ? 'left' : 'right';
+  const rad = (norm * Math.PI) / 180;
+  const vx = Math.sin(rad);
+  const vy = -Math.cos(rad);
+  const screenDeg = (Math.atan2(vy, Math.abs(vx)) * 180) / Math.PI;
+  const svgInnerRotateDeg =
+    Math.max(-55, Math.min(55, Math.round(screenDeg - ISO_FORWARD_TILT_DEG))) || 0;
+  return {
+    facing,
+    rotateDeg: (facing === 'right' ? svgInnerRotateDeg : -svgInnerRotateDeg) || 0,
+    svgInnerRotateDeg,
+  };
 }
 
 export function isometricIconId(

@@ -6,6 +6,7 @@ import {
   buildIsometricMapMarkerSvg,
   facingForHeading,
   isometricIconId,
+  orientationForHeading,
 } from './isometricFreightIcons';
 import type { TransportModeKey } from './globeMath';
 
@@ -21,6 +22,44 @@ describe('isometricFreightIcons — orientations, SVGs, colors & public assets',
     expect(facingForHeading(450)).toBe('right');
     expect(facingForHeading(null)).toBe('right');
     expect(facingForHeading(Number.NaN)).toBe('right');
+  });
+
+  it('orients 30° isometric sprites straight along corridor bearings without inverting', () => {
+    expect(orientationForHeading(90)).toEqual({
+      facing: 'right',
+      rotateDeg: -30,
+      svgInnerRotateDeg: -30,
+    });
+    expect(orientationForHeading(270)).toEqual({
+      facing: 'left',
+      rotateDeg: 30,
+      svgInnerRotateDeg: -30,
+    });
+    expect(orientationForHeading(120)).toEqual({
+      facing: 'right',
+      rotateDeg: 0,
+      svgInnerRotateDeg: 0,
+    });
+    expect(orientationForHeading(240)).toEqual({
+      facing: 'left',
+      rotateDeg: 0,
+      svgInnerRotateDeg: 0,
+    });
+    expect(orientationForHeading(60)).toEqual({
+      facing: 'right',
+      rotateDeg: -55,
+      svgInnerRotateDeg: -55,
+    });
+    expect(orientationForHeading(-90)).toEqual({
+      facing: 'left',
+      rotateDeg: 30,
+      svgInnerRotateDeg: -30,
+    });
+    expect(orientationForHeading(null)).toEqual({
+      facing: 'right',
+      rotateDeg: 0,
+      svgInnerRotateDeg: 0,
+    });
   });
 
   it('produces unique icon IDs for every mode, facing, and status variant', () => {

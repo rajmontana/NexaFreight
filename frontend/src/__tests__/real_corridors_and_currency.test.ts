@@ -159,7 +159,7 @@ describe('Real Corridors, FX INR, CO2, Provenance & Layer Parity', () => {
         active_ports_only: true,
         disruptions: true,
         weather: false,
-        flights: false,
+        flights: true,
         day_night: false,
       });
     });

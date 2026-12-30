@@ -26,7 +26,7 @@ export const DEFAULT_ACTIVE_LAYERS: Record<LayerToggleKey, boolean> = {
   active_ports_only: true,
   disruptions: true,
   weather: false,
-  flights: false,
+  flights: true,
   day_night: false,
 };
 

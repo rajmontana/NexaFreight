@@ -6,9 +6,7 @@ import {
   Ship,
   Anchor,
   AlertTriangle,
-  CloudLightning,
   Plane,
-  Sun,
   Activity,
   X,
   Filter,
@@ -137,7 +135,7 @@ function LayerPanel({
 
   const categories: LayerCategory[] = [
     {
-      title: 'FLEET & MARITIME',
+      title: 'FLEET & MULTIMODAL',
       items: [
         {
           key: 'maritime',
@@ -152,6 +150,13 @@ function LayerPanel({
           description: 'Active ocean, rail & highway corridors',
           icon: Activity,
           count: getEntityCount('routes'),
+        },
+        {
+          key: 'flights',
+          label: 'Air Freight Corridors',
+          description: 'Cargo aircraft arcs & airport gateways',
+          icon: Plane,
+          count: getEntityCount('flights'),
         },
         {
           key: 'ports',
@@ -170,7 +175,7 @@ function LayerPanel({
       ],
     },
     {
-      title: 'DISRUPTIONS & RISK TELEMETRY',
+      title: 'DISRUPTIONS & REFERENCE',
       items: [
         {
           key: 'disruptions',
@@ -178,31 +183,6 @@ function LayerPanel({
           description: 'Active route & chokepoint alerts',
           icon: AlertTriangle,
           count: getEntityCount('disruptions'),
-        },
-        {
-          key: 'weather',
-          label: 'Marine Weather & Cyclones',
-          description: 'Standby meteorological telemetry feed',
-          icon: CloudLightning,
-          count: getEntityCount('weather'),
-        },
-      ],
-    },
-    {
-      title: 'AUXILIARY & MULTIMODAL',
-      items: [
-        {
-          key: 'flights',
-          label: 'Air Freight Corridors',
-          description: 'Cargo aircraft arcs & airport gateways',
-          icon: Plane,
-          count: getEntityCount('flights'),
-        },
-        {
-          key: 'day_night',
-          label: 'Solar Terminator',
-          description: 'Real-time daylight & night hemisphere boundary',
-          icon: Sun,
         },
         {
           key: 'chokepoints',

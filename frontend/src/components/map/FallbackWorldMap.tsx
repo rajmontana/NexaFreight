@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ThemeMode } from '@/types/panels';
 import { getTrajectoryHex } from './globeLighting';
 import { isIcdFacility, resolvePortPalette, resolveWarehousePalette } from './hubIcons';
+import { orientationForHeading } from './isometricFreightIcons';
 import { MAJOR_CHOKEPOINTS, MODE_DISPLAY_META } from './mapGeometry';
 import type { TransportModeKey } from './globeMath';
 import { normalizeWorldLandForFill } from './worldLand';
@@ -686,7 +687,8 @@ export default function FallbackWorldMap({
             const [x, y] = project(a.lng, a.lat);
             const selected = Boolean(selectedShipmentId && a.shipmentId === selectedShipmentId);
             const size = selected ? iconSize * 1.24 : iconSize;
-            const flip = a.heading >= 180 && a.heading < 360 ? -1 : 1;
+            const { facing, svgInnerRotateDeg } = orientationForHeading(a.heading);
+            const flip = facing === 'left' ? -1 : 1;
             return (
               <g
                 key={a.id}
@@ -721,7 +723,7 @@ export default function FallbackWorldMap({
                     strokeWidth={1.1 * inv}
                   />
                 )}
-                <g transform={`scale(${flip}, 1)`}>
+                <g transform={`scale(${flip}, 1) rotate(${svgInnerRotateDeg})`}>
                   <image
                     href={`/icons/freight/${a.mode.toLowerCase()}.svg`}
                     x={-size * 0.44}

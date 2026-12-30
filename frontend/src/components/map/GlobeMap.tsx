@@ -36,9 +36,9 @@ import type { LayerToggleKey, MapProjection, ThemeMode, TransportModeFilter } fr
 import { getTrajectoryHex } from './globeLighting';
 import FallbackWorldMap from './FallbackWorldMap';
 import {
-  facingForHeading,
   isometricIconId,
   loadAllIsometricMapSprites,
+  orientationForHeading,
 } from './isometricFreightIcons';
 import {
   HUB_ICON_IDS,
@@ -969,6 +969,7 @@ function ensureOperationalLayers(map: MapLibreMap, theme: ThemeMode): void {
       filter: ['!', ['has', 'point_count']],
       layout: {
         'icon-image': ['get', 'iconId'],
+        'icon-rotate': ['coalesce', ['get', 'rotateDeg'], 0],
         'icon-size': [
           'interpolate',
           ['linear'],
@@ -1196,25 +1197,23 @@ export default function GlobeMap({
         routeLookup.byVessel.get(assetId) ||
         undefined;
 
-      const resolvedMode = matchedRoute?.mode ?? normalizeMode(pos.asset_type);
-      let lng = rawLng;
-      let lat = rawLat;
-      let heading = Number(pos.heading_deg ?? 0);
-      let completedSegments: [number, number][][] = [];
-      let remainingSegments: [number, number][][] = matchedRoute?.segments ?? [];
+      // Only render position pings anchored to a visible corridor geometry so vessels
+      // never float orphaned in open ocean without a path underneath them.
+      if (!matchedRoute || matchedRoute.segments.length === 0) continue;
 
-      if (matchedRoute && matchedRoute.segments.length > 0) {
-        const split = projectAndSplitRoute(matchedRoute.segments, rawLng, rawLat);
-        if (split && split.distSq < 25) {
-          lng = split.lng;
-          lat = split.lat;
-          completedSegments = split.completed;
-          remainingSegments = split.remaining;
-          if (!Number.isFinite(heading) || heading === 0) heading = split.heading;
-        }
-      }
+      const split = projectAndSplitRoute(matchedRoute.segments, rawLng, rawLat);
+      if (!split || split.distSq >= 25) continue;
 
-      const finalShipmentId = rawShipmentId || matchedRoute?.shipmentId || '';
+      const resolvedMode = matchedRoute.mode;
+      const lng = split.lng;
+      const lat = split.lat;
+      const completedSegments = split.completed;
+      const remainingSegments = split.remaining;
+      const heading = Number.isFinite(split.heading)
+        ? split.heading
+        : Number(pos.heading_deg ?? 0);
+
+      const finalShipmentId = rawShipmentId || matchedRoute.shipmentId || '';
       if (finalShipmentId) coveredShipments.add(finalShipmentId);
 
       out.push({
@@ -1484,6 +1483,7 @@ export default function GlobeMap({
           : a.disrupted
             ? 'disrupted'
             : 'normal';
+        const { facing, rotateDeg } = orientationForHeading(a.heading);
         return {
           type: 'Feature',
           properties: {
@@ -1491,14 +1491,15 @@ export default function GlobeMap({
             shipmentId: a.shipmentId,
             mode: a.mode,
             heading: a.heading,
-            facing: facingForHeading(a.heading),
+            facing,
+            rotateDeg,
             label: a.label,
             lane: a.lane,
             speedKnots: a.speedKnots,
             provenance: a.provenance,
             disrupted: a.disrupted,
             selected,
-            iconId: isometricIconId(a.mode, facingForHeading(a.heading), variant),
+            iconId: isometricIconId(a.mode, facing, variant),
           },
           geometry: { type: 'Point', coordinates: [a.lng, a.lat] },
         };
@@ -1688,6 +1689,7 @@ export default function GlobeMap({
     const container = containerRef.current;
     if (!container || mapRef.current) return;
 
+    let disposed = false;
     let map: MapLibreMap;
     try {
       map = new MapLibreMap({
@@ -1703,8 +1705,13 @@ export default function GlobeMap({
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to initialize WebGL map.';
-      queueMicrotask(() => setWebglError(msg));
-      return;
+      console.warn('[GlobeMap] WebGL initialization failed, using 2D SVG fallback:', msg);
+      queueMicrotask(() => {
+        if (!disposed) setWebglError(msg);
+      });
+      return () => {
+        disposed = true;
+      };
     }
 
     mapRef.current = map;
@@ -1712,6 +1719,7 @@ export default function GlobeMap({
 
     let styleLoadToken = 0;
     const hydrateStyle = () => {
+      if (disposed || mapRef.current !== map) return;
       styleReadyRef.current = true;
       spritesReadyRef.current = false;
       const myToken = ++styleLoadToken;
@@ -1775,8 +1783,10 @@ export default function GlobeMap({
     map.on('style.load', hydrateStyle);
 
     map.on('error', (evt) => {
+      if (disposed) return;
       const msg = String(evt?.error?.message ?? '');
       if (msg.toLowerCase().includes('webgl')) {
+        console.warn('[GlobeMap] WebGL error, using 2D SVG fallback:', msg);
         setWebglError(msg);
         return;
       }
@@ -1791,10 +1801,14 @@ export default function GlobeMap({
       }
     });
 
-    map.getCanvas().addEventListener('webglcontextlost', (e) => {
+    const canvas = map.getCanvas();
+    const handleContextLost = (e: Event) => {
+      if (disposed) return;
       e.preventDefault();
+      console.warn('[GlobeMap] WebGL2 context lost, using 2D SVG fallback.');
       setWebglError('WebGL2 context lost — switched to 2D SVG map.');
-    });
+    };
+    canvas.addEventListener('webglcontextlost', handleContextLost);
 
     map.on('mousemove', (e) => {
       if (hoverCoordTimerRef.current) return;
@@ -2004,6 +2018,12 @@ export default function GlobeMap({
     }
 
     return () => {
+      disposed = true;
+      canvas.removeEventListener('webglcontextlost', handleContextLost);
+      styleReadyRef.current = false;
+      spritesReadyRef.current = false;
+      appliedProjectionRef.current = null;
+      appliedSkyThemeRef.current = null;
       map.remove();
       mapRef.current = null;
     };
